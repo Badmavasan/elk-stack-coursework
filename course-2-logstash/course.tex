@@ -1,0 +1,639 @@
+\documentclass[10pt,aspectratio=169]{beamer}
+\usepackage{../common/elkcourse}
+
+\title{Course 2 — Logstash \\ Turning Raw Lines into Data}
+\subtitle{Data Pipeline: Elasticsearch · Logstash · Kibana}
+\date{Session 3 — 3.5 h}
+\ELKfooter{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Today, in one slide}
+  \begin{enumerate}
+    \item \textbf{Part A (20 min)} — Why an ingestion layer at all?
+    \item \textbf{Part B (30 min)} — Anatomy of a pipeline, and how to debug one.
+    \item \textbf{Part C (25 min)} — Getting data in and out: inputs \& outputs.
+    \item \textbf{Part D (1 h 30)} — Filters: grok, date, mutate, dissect, csv, geoip, conditionals.
+  \end{enumerate}
+  \begin{whybox}
+    Lab 2 hands you three \emph{messy} log sources and an almost-empty pipeline.
+    Every tool you need to tame them is in today's slides — the Toolbox slide
+    at the end is your checklist.
+  \end{whybox}
+\end{frame}
+
+% =====================================================================
+\section{Part A — Why an ingestion layer}
+% =====================================================================
+
+\begin{frame}[fragile]{Lab 1 lied to you (a little)}
+  In Lab 1 the movies arrived as \textbf{clean JSON}: typed fields, ready to index.
+  \vfill
+  Real ShopFast data looks like this:
+\begin{lstlisting}
+81.2.69.142 - - [26/Jul/2026:01:47:03 +0000] "GET /checkout HTTP/1.1" 502 1370 "-" "Mozilla/5.0"
+2026-07-26T01:47:11Z|payment|ERROR|order=48221|amount=59.90|msg=card declined
+48222,2026-07-26T01:48:02Z,FR,3,129.50
+\end{lstlisting}
+  \begin{itemize}
+    \item Three sources, three formats, zero JSON.
+    \item Elasticsearch will happily index these lines\ldots\ as \textbf{one big string each}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Demo — indexing a raw line as-is}
+  \begin{demobox}
+    In Dev Tools, index the nginx line as one \code{message} field, then try to answer:
+    \emph{``How many 502s per minute?''}
+  \end{demobox}
+\begin{lstlisting}[language=json]
+PUT rawdemo/_doc/1
+{ "message": "81.2.69.142 - - [26/Jul/2026:01:47:03 +0000] \"GET /checkout HTTP/1.1\" 502 1370 \"-\" \"Mozilla/5.0\"" }
+
+GET rawdemo/_search
+{ "query": { "match": { "message": "502" } } }   // matches 502 in bytes too!
+\end{lstlisting}
+  \begin{itemize}
+    \item Full-text search on the line? Sort of works — with false positives.
+    \item \code{range} on the status? Aggregate bytes? Group by URL? Chart per minute? \textbf{Impossible}: there \emph{is no} status field, no bytes field, no date field.
+  \end{itemize}
+  \begin{whybox}
+    Elasticsearch is only as good as the \textbf{structure} of what you feed it.
+    Course 1 taught you what good documents look like; today we \emph{manufacture} them.
+  \end{whybox}
+\end{frame}
+
+\begin{frame}{Logstash's job description}
+  \begin{center}
+    \begin{tikzpicture}[font=\small, node distance=4mm and 8mm,
+        job/.style={draw,rounded corners,fill=codebg,minimum height=9mm,align=center},
+        arr/.style={-{Stealth},thick,elkgray}]
+      \node[job] (e) {\textbf{Extract}\\\scriptsize fields out of text};
+      \node[job,right=of e] (n) {\textbf{Normalize}\\\scriptsize types, names, dates};
+      \node[job,right=of n] (r) {\textbf{Enrich}\\\scriptsize geoip, lookups};
+      \node[job,right=of r] (o) {\textbf{Route}\\\scriptsize to the right index};
+      \draw[arr] (e) -- (n); \draw[arr] (n) -- (r); \draw[arr] (r) -- (o);
+    \end{tikzpicture}
+  \end{center}
+  \vfill
+  \begin{itemize}
+    \item \textbf{Extract}: \code{"502"} buried in a string $\to$ a \code{status} field.
+    \item \textbf{Normalize}: \code{status} as an \emph{integer}; the event's time = the \emph{log's} time.
+    \item \textbf{Enrich}: an IP address $\to$ country, city, coordinates.
+    \item \textbf{Route}: web traffic here, orders there, garbage to a dead-letter index — \alert{never silently lost}.
+  \end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{Part B — Anatomy of a pipeline}
+% =====================================================================
+
+\begin{frame}{The pipeline: input \boldmath$\to$ filter \boldmath$\to$ output}
+  \begin{center}
+    \resizebox{\textwidth}{!}{%
+    \begin{tikzpicture}[font=\scriptsize, node distance=3mm and 7mm,
+        comp/.style={draw,rounded corners,minimum height=10mm,minimum width=20mm,align=center,font=\small\bfseries},
+        ev/.style={draw,fill=white,rounded corners,align=left,inner sep=1.5mm},
+        arr/.style={-{Stealth},very thick,elkgray}]
+      \node[ev] (raw) {\code{81.2.69.142 - - [...]}\\\code{"GET /checkout" 502 ...}};
+      \node[comp,fill=elkyellow!30,right=of raw] (in) {INPUT\\\tiny file, beats, tcp\ldots};
+      \node[comp,fill=elkteal!30,right=of in] (fil) {FILTER\\\tiny grok, date, mutate\ldots};
+      \node[comp,fill=elkpink!20,right=of fil] (out) {OUTPUT\\\tiny elasticsearch, stdout\ldots};
+      \node[ev,right=of out] (doc) {\code{\{ "status": 502,}\\\code{\ \ "path": "/checkout",}\\\code{\ \ "@timestamp": ... \}}};
+      \draw[arr] (raw) -- (in); \draw[arr] (in) -- (fil);
+      \draw[arr] (fil) -- (out); \draw[arr] (out) -- (doc);
+      \node[below=2mm of in] {\emph{reads lines}};
+      \node[below=2mm of fil] {\emph{transforms events}};
+      \node[below=2mm of out] {\emph{ships documents}};
+    \end{tikzpicture}}
+  \end{center}
+  \begin{itemize}
+    \item The unit of work is the \textbf{event}: one line in $\to$ one JSON-like object flowing through the pipe.
+    \item Filters run \textbf{in the order you write them} — order matters (parse before you convert!).
+    \item Inputs/filters/outputs are \textbf{plugins}: same syntax everywhere, hundreds available.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The event, up close}
+  What an event looks like when printed (\code{rubydebug} format):
+\begin{lstlisting}[language=logstash]
+{
+       "message" => "2026-07-26T01:47:11Z|payment|ERROR|order=48221|amount=59.90|msg=card declined",
+    "@timestamp" => 2026-07-26T09:12:44.123Z,     # ingestion time... for now
+      "@version" => "1",
+          "tags" => ["app"],
+           "log" => { "file" => { "path" => "/var/log/shopfast/app.log" } }
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{message} — the raw line, untouched. Filters will carve fields out of it.
+    \item \code{@timestamp} — \alert{ingestion} time by default. Fixing this is a whole section today.
+    \item \code{tags} — free labels; we use them to remember where an event came from.
+    \item \code{@metadata} — fields that exist \emph{inside} the pipeline but are never shipped.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Configuration: one file, three blocks}
+\begin{lstlisting}[language=logstash]
+input {
+  file { path => "/var/log/shopfast/access.log" tags => ["web"] }
+}
+filter {
+  # empty for now -- events pass through untouched
+}
+output {
+  stdout { codec => rubydebug }
+}
+\end{lstlisting}
+  Running it with Docker (the Lab 2 way):
+\begin{lstlisting}[language=bash,basicstyle=\ttfamily\tiny]
+docker run --rm -it \
+  -v $(pwd)/pipeline/:/usr/share/logstash/pipeline/ \
+  -v $(pwd)/logs/:/var/log/shopfast/:ro \
+  -e XPACK_MONITORING_ENABLED=false \
+  docker.elastic.co/logstash/logstash:9.4.4
+\end{lstlisting}
+  \begin{itemize}
+    \item The image runs \textbf{every \code{.conf} file} in \code{/usr/share/logstash/pipeline/};
+          settings pass as env vars (\code{XPACK\_MONITORING\_ENABLED}, \code{CONFIG\_RELOAD\_AUTOMATIC}\ldots).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The debugging workflow (memorize this loop)}
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=6mm and 10mm,
+        box/.style={draw,rounded corners,fill=codebg,inner sep=2mm,align=center},
+        arr/.style={-{Stealth},thick,elkgray}]
+      \node[box] (type) {\faKeyboard\ paste one\\sample line};
+      \node[box,right=of type,fill=elkyellow!25] (stdin) {\code{stdin} input};
+      \node[box,right=of stdin,fill=elkteal!25] (fil) {your \code{filter \{\}}\\under construction};
+      \node[box,right=of fil,fill=elkpink!20] (dbg) {\code{stdout}\\\code{rubydebug}};
+      \node[box,right=of dbg] (eye) {\faEye\ inspect\\the event};
+      \draw[arr] (type) -- (stdin); \draw[arr] (stdin) -- (fil);
+      \draw[arr] (fil) -- (dbg); \draw[arr] (dbg) -- (eye);
+      \draw[arr] (eye.south) to[bend left=25] node[below,midway]{edit the filter, run again — 30-second cycle} (type.south);
+    \end{tikzpicture}
+  \end{center}
+\begin{lstlisting}[language=logstash]
+input  { stdin {} }
+filter { }                                  # iterate HERE
+output { stdout { codec => rubydebug } }
+\end{lstlisting}
+  \begin{whybox}
+    Never debug a filter against Elasticsearch. Iterate with
+    \code{stdin}~$\to$~\code{rubydebug} until the event looks right,
+    \emph{then} swap in the real input and output. This loop is how you will
+    spend most of Lab 2.
+  \end{whybox}
+\end{frame}
+
+% =====================================================================
+\section{Part C — Inputs \& outputs}
+% =====================================================================
+
+\begin{frame}[fragile]{The \code{file} input — and the sincedb mystery}
+\begin{lstlisting}[language=logstash]
+input {
+  file {
+    path           => "/var/log/shopfast/access.log"
+    start_position => "beginning"     # only applies to files never seen before
+    tags           => ["web"]
+  }
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item Tails the file like \code{tail -f}: new lines become events as they are written.
+    \item Logstash remembers \textbf{how far it has read} in a small bookkeeping file: the \textbf{sincedb} (stored under \code{data/} inside the container).
+  \end{itemize}
+  \begin{trapbox}[``My pipeline does nothing the second time!'']
+    Re-running the pipeline re-reads \emph{nothing}: the sincedb says
+    ``already read up to byte N''. Understanding — and explaining — this
+    behavior is literally Mission 1 of Lab 2. (Tip for experiments:
+    \code{sincedb\_path => "/dev/null"} makes Logstash amnesiac.)
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}[fragile]{Other inputs you should know exist}
+\begin{lstlisting}[language=logstash]
+input {
+  beats { port => 5044 }                    # Filebeat & friends
+  tcp   { port => 5000 }                    # anything that can open a socket
+  http  { port => 8080 }                    # webhooks, POST me your events
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item In production, log files rarely sit on the Logstash machine.
+          \textbf{Filebeat} — a featherweight agent — tails files on each server
+          and ships them to Logstash's \code{beats} input.
+    \item Same pipeline, different front door. In Lab 2 we mount the files
+          directly to keep the focus on \emph{parsing}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Outputs — shipping to Elasticsearch}
+\begin{lstlisting}[language=logstash]
+output {
+  elasticsearch {
+    hosts => ["http://elasticsearch:9200"]
+    index => "shopfast-web-%{+YYYY.MM.dd}"    # one index per day
+  }
+  stdout { codec => rubydebug }               # keep while developing, drop after
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{\%\{+YYYY.MM.dd\}} interpolates the \emph{event's} \code{@timestamp} —
+          another reason it must hold the \emph{log's} time, not the ingestion time.
+    \item Daily indices = easy retention (\emph{delete last month}) and the
+          wildcard patterns (\code{shopfast-web-*}) you already queried in Course 1.
+    \item Multiple outputs run for \emph{every} event — unless you add conditions (Part D).
+  \end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{Part D — Filters, the heart of Logstash}
+% =====================================================================
+
+\begin{frame}{grok: regular expressions for humans}
+  \begin{itemize}
+    \item Problem: extracting fields from text means \textbf{regex}, and log-parsing
+          regexes are long, repetitive, and unreadable.
+    \item grok = a library of \textbf{named, reusable regex patterns}:
+          \code{\%\{PATTERN:field\_name\}}.
+    \item $\sim$120 built-in patterns: \code{IP}, \code{NUMBER}, \code{WORD},
+          \code{TIMESTAMP\_ISO8601}, \code{LOGLEVEL}, \code{GREEDYDATA}\ldots\
+          up to whole-line patterns for common formats (Apache/nginx, syslog).
+  \end{itemize}
+  \vfill
+  \begin{center}
+    \begin{tikzpicture}[font=\footnotesize,node distance=2mm]
+      \node (a) {\code{(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\textbackslash.)\{3\}...}};
+      \node[below=of a] (b) {\textbf{vs.}};
+      \node[below=of b,fill=elkteal!20,rounded corners,inner sep=2mm] (c) {\code{\%\{IP:clientip\}}};
+    \end{tikzpicture}
+  \end{center}
+\end{frame}
+
+\begin{frame}{Dissecting a line with grok, visually}
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=1.2mm and 1.5mm,
+        seg/.style={draw,fill=codebg,inner sep=1.4mm,font=\ttfamily\scriptsize},
+        pat/.style={fill=elkteal!20,rounded corners,inner sep=1.4mm,font=\ttfamily\tiny},
+        arr/.style={-{Stealth},elkgray}]
+      \node[seg] (s1) {81.2.69.142};
+      \node[seg,right=of s1] (s2) {- -};
+      \node[seg,right=of s2] (s3) {[26/Jul/2026:01:47:03 +0000]};
+      \node[seg,right=of s3] (s4) {"GET /checkout HTTP/1.1"};
+      \node[seg,right=of s4] (s5) {502};
+      \node[seg,right=of s5] (s6) {1370};
+      \node[pat,below=8mm of s1] (p1) {\%\{IPORHOST:clientip\}};
+      \node[pat,below=8mm of s3] (p3) {\textbackslash[\%\{HTTPDATE:timestamp\}\textbackslash]};
+      \node[pat,below=8mm of s4] (p4) {"\%\{WORD:verb\} \%\{NOTSPACE:request\} ..."};
+      \node[pat,below=8mm of s5] (p5) {\%\{INT:response\}};
+      \node[pat,below=8mm of s6] (p6) {\%\{INT:bytes\}};
+      \draw[arr] (s1) -- (p1); \draw[arr] (s3) -- (p3);
+      \draw[arr] (s4) -- (p4); \draw[arr] (s5) -- (p5); \draw[arr] (s6) -- (p6);
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item Each segment of the line is claimed by a pattern; the \code{:name} part
+          becomes the field name in the event.
+    \item Literal characters (\code{[}, \code{"}, spaces) must match \emph{exactly}.
+    \item One line format = one grok expression. Build it \textbf{segment by segment}, left to right.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{grok in practice}
+\begin{lstlisting}[language=logstash]
+filter {
+  grok {
+    match => { "message" => "%{HTTPD_COMBINEDLOG}" }
+  }
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{HTTPD\_COMBINEDLOG} = the whole Apache/nginx \emph{combined} format in one pattern
+          (you'll find \code{COMBINEDAPACHELOG} in older tutorials — same thing, legacy name).
+    \item Result: \code{clientip}, \code{timestamp}, \code{verb}, \code{request},
+          \code{response}, \code{bytes}, \code{referrer}, \code{agent}\ldots
+  \end{itemize}
+  \begin{trapbox}[Field names \& ECS]
+    Recent Logstash defaults to \emph{ECS} (Elastic Common Schema) naming:
+    nested names like \code{[http][response][status\_code]}. Our lab setup pins
+    \code{pipeline.ecs\_compatibility:\ disabled} so you get the flat classic
+    names above. Know that both exist — the docs show both.
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}[fragile]{Custom patterns: parsing the ShopFast app log}
+  No built-in pattern knows our format:
+\begin{lstlisting}
+2026-07-26T01:47:11Z|payment|ERROR|order=48221|amount=59.90|msg=card declined
+\end{lstlisting}
+  So we compose one from the primitives:
+\begin{lstlisting}[language=logstash,basicstyle=\ttfamily\tiny]
+filter {
+  grok {
+    match => { "message" =>
+      "%{TIMESTAMP_ISO8601:ts}\|%{WORD:service}\|%{LOGLEVEL:level}\|order=%{INT:order}\|amount=%{NUMBER:amount}\|msg=%{GREEDYDATA:msg}" }
+  }
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{|} is a regex metacharacter $\to$ escape it: \code{\textbackslash|}.
+    \item \code{GREEDYDATA} = ``everything to the end of the line'' — perfect for trailing free text.
+    \item All captured fields are \textbf{strings} for now (\code{"502"}, \code{"59.90"}) — patience, \code{mutate} is coming.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Iterating on grok without pain}
+  \begin{demobox}[Grok Debugger]
+    Kibana $\to$ \emph{Dev Tools} $\to$ \emph{Grok Debugger}: paste a sample line,
+    type the pattern, see the extracted fields instantly. Build the expression
+    \textbf{segment by segment}: start with
+    \code{\%\{TIMESTAMP\_ISO8601:ts\}\textbackslash|\%\{GREEDYDATA:rest\}},
+    verify, then bite off the next segment from \code{rest}.
+  \end{demobox}
+  \vfill
+  When grok \emph{cannot} match a line:
+  \begin{itemize}
+    \item The event is \textbf{not dropped}: it flows on, untouched, with the tag
+          \alert{\code{\_grokparsefailure}}.
+    \item Silently ignoring these tags = silently losing data quality.
+          Handling them explicitly is Mission 6 of Lab 2 — and a professional reflex.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The \code{date} filter: giving events their true time}
+  Two clocks exist for every log line:
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize,node distance=2mm and 14mm,
+        t/.style={draw,rounded corners,inner sep=1.8mm,align=center},
+        arr/.style={-{Stealth},thick,elkgray}]
+      \node[t,fill=elkteal!20] (log) {\textbf{01:47:03} \\ the 502 actually happened};
+      \node[t,fill=elkpink!20,right=of log] (ing) {\textbf{09:12:44} \\ Logstash read the line};
+      \draw[arr] (log) -- node[above,midway]{8 h later\ldots} (ing);
+    \end{tikzpicture}
+  \end{center}
+  By default \code{@timestamp} gets the \alert{second} one — every chart,
+  every ``errors per minute'', every daily index name would be wrong.
+\begin{lstlisting}[language=logstash]
+filter {
+  date { match => [ "timestamp", "dd/MMM/yyyy:HH:mm:ss Z" ] }  # ISO8601 for app logs
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item Parses the field, writes the result into \code{@timestamp}, tags
+          \code{\_dateparsefailure} on failure.
+    \item \textbf{Timezone trap}: if the string has no offset (\code{+0000}, \code{Z}),
+          set \code{timezone => "Europe/Paris"} yourself — or enjoy off-by-two-hours charts.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\code{mutate}: the swiss-army knife}
+\begin{lstlisting}[language=logstash]
+filter {
+  mutate {
+    convert      => { "response" => "integer"  "bytes" => "integer"
+                      "amount"   => "float" }
+    rename       => { "response" => "status" }
+    remove_field => [ "timestamp", "@version" ]   # parsed into @timestamp already
+    gsub         => [ "msg", "\s+$", "" ]         # strip trailing whitespace
+  }
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{convert} — grok extracts \emph{strings}; Elasticsearch needs real
+          numbers for \code{range} queries and aggregations (remember dynamic mapping!).
+    \item \code{rename} — impose \emph{your} schema, don't inherit the pattern's names.
+    \item \code{remove\_field} — ship only what you need; raw duplicates cost storage.
+  \end{itemize}
+  \begin{trapbox}
+    Filter order matters: \code{convert} runs on fields that must \emph{already exist} —
+    mutate placed before grok converts nothing, silently.
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}[fragile]{\code{dissect}: when the format is fixed, skip the regex}
+  Our app log is purely \textbf{delimiter-based} — no regex needed:
+\begin{lstlisting}[language=logstash]
+filter {
+  dissect {
+    mapping => { "message" =>
+      "%{ts}|%{service}|%{level}|order=%{order}|amount=%{amount}|msg=%{msg}" }
+  }
+}
+\end{lstlisting}
+  \begin{center}
+    \footnotesize
+    \begin{tabular}{lll}
+      \toprule
+       & \code{grok} & \code{dissect} \\
+      \midrule
+      Engine & regex & string splitting \\
+      Strengths & irregular text, optional parts & fixed layouts, speed \\
+      Cost & CPU-heavier, can backtrack & very fast, but rigid \\
+      On failure & \code{\_grokparsefailure} & \code{\_dissectfailure} \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \vfill
+  Rule of thumb: \textbf{same delimiters on every line $\to$ dissect};
+  \textbf{variable structure $\to$ grok}. (You will have to make — and justify —
+  this exact choice in Lab 2.)
+\end{frame}
+
+\begin{frame}[fragile]{The \code{csv} filter}
+  Legacy exports never die. ShopFast's order system dumps CSV:
+\begin{lstlisting}
+48222,2026-07-26T01:48:02Z,FR,3,129.50
+\end{lstlisting}
+\begin{lstlisting}[language=logstash]
+filter {
+  csv {
+    columns => [ "order_id", "ts", "customer_country", "items", "amount" ]
+    convert => { "items" => "integer"  "amount" => "float" }
+  }
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item Maps positional values to named fields; \code{separator} configurable.
+    \item Has its own inline \code{convert} — one filter, typed fields.
+    \item Malformed rows (wrong column count, quotes gone wrong) $\to$ \code{\_csvparsefailure}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Enrichment: \code{geoip} and \code{useragent}}
+\begin{lstlisting}[language=logstash]
+filter {
+  geoip     { source => "clientip" }          # adds geoip.country_name,
+                                              # geoip.city_name, geoip.location...
+  useragent { source => "agent" target => "ua" }  # browser, OS, device
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{geoip} ships with a bundled GeoLite2 database: IP $\to$ country, city,
+          \textbf{coordinates} (\code{geoip.location} is map-ready — Kibana will draw it in Course 3).
+    \item Private IPs (\code{10.x}, \code{192.168.x}) have no location $\to$
+          \code{\_geoip\_lookup\_failure}. Normal, not an error.
+    \item This is \emph{creating data you never had}: the log only contained an IP string.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Conditionals: if / else on event fields}
+\begin{lstlisting}[language=logstash]
+filter {
+  if [request] == "/healthz" { drop { } }        # noise: gone forever
+
+  if "web" in [tags] {
+    grok { match => { "message" => "%{HTTPD_COMBINEDLOG}" } }
+  }
+
+  if [status] >= 500 { mutate { add_tag => ["server_error"] } }
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item Field access: \code{[field]}, nested: \code{[geoip][country\_name]};
+          operators \code{==}, \code{!=}, \code{>=}, \code{in}, \code{and}/\code{or}/\code{not}.
+    \item \code{"web" in [tags]} — this is why our inputs tag each source: one
+          pipeline, three parsers, no confusion.
+    \item \code{drop\{\}} deletes the event — reserve it for \emph{provable} noise.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Routing: every event ends up exactly one place}
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=2.5mm and 12mm,
+        cond/.style={draw,diamond,aspect=2.2,fill=elkyellow!25,align=center,inner sep=0.8mm},
+        idx/.style={draw,rounded corners,fill=elkteal!20,minimum width=30mm,inner sep=1.8mm},
+        dead/.style={draw,rounded corners,fill=elkpink!25,minimum width=30mm,inner sep=1.8mm},
+        arr/.style={-{Stealth},thick,elkgray}]
+      \node[draw,rounded corners,fill=codebg,inner sep=2mm] (ev) {events};
+      \node[cond,right=of ev] (c) {parse\\OK?};
+      \node[idx,right=of c,yshift=11mm] (w) {\code{shopfast-web-*}};
+      \node[idx,below=of w] (a) {\code{shopfast-app-*}};
+      \node[idx,below=of a] (o) {\code{shopfast-orders-*}};
+      \node[dead,below=of o] (d) {\code{shopfast-deadletter}};
+      \draw[arr] (ev) -- (c);
+      \draw[arr] (c) -- node[above,sloped]{yes + tag web} (w);
+      \draw[arr] (c) -- node[above,sloped,pos=0.6]{yes + tag app} (a);
+      \draw[arr] (c) -- node[below,sloped,pos=0.6]{yes + tag orders} (o);
+      \draw[arr] (c) -- node[below,sloped]{\alert{no}} (d);
+    \end{tikzpicture}
+  \end{center}
+  \begin{whybox}[The dead-letter principle]
+    Malformed lines are \emph{evidence} — of bugs, of format drift, of attacks.
+    Route them to a dedicated index where they can be counted and inspected.
+    \textbf{An event that vanishes silently is the worst outcome a pipeline can produce.}
+  \end{whybox}
+\end{frame}
+
+\begin{frame}[fragile]{Routing, in configuration}
+\begin{lstlisting}[language=logstash]
+output {
+  if "_grokparsefailure" in [tags] or "_csvparsefailure" in [tags]
+     or "_dissectfailure" in [tags] {
+    elasticsearch { hosts => ["http://elasticsearch:9200"]
+                    index => "shopfast-deadletter" }
+  } else if "web" in [tags] {
+    elasticsearch { hosts => ["http://elasticsearch:9200"]
+                    index => "shopfast-web-%{+YYYY.MM.dd}" }
+  } else if "app" in [tags] {
+    ...
+  }
+}
+\end{lstlisting}
+  Conditionals work in \code{output} blocks exactly as in \code{filter} blocks —
+  this snippet \emph{is} the skeleton of Lab 2's Mission 6.
+\end{frame}
+
+\begin{frame}[fragile]{Scaling out: multiple pipelines (awareness)}
+  One \code{.conf} per concern beats one 500-line monster:
+\begin{lstlisting}[language=yaml]
+# config/pipelines.yml
+- pipeline.id: web
+  path.config: "/usr/share/logstash/pipeline/web.conf"
+- pipeline.id: orders
+  path.config: "/usr/share/logstash/pipeline/orders.conf"
+\end{lstlisting}
+  \begin{itemize}
+    \item Isolated pipelines: separate queues, separate failure domains.
+    \item Caution: \emph{all} \code{.conf} files in the default directory are
+          \textbf{merged into one} pipeline unless \code{pipelines.yml} says otherwise —
+          a classic ``why does my web filter run on my orders?'' surprise.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Aside: Elasticsearch ingest pipelines}
+  Elasticsearch itself can parse at index time (\emph{ingest pipelines}:
+  grok/date/geoip processors executed by ES nodes).
+  \begin{itemize}
+    \item Lighter ops: no extra service to run — good for simple, single-source parsing.
+    \item Logstash still wins when you need: multiple inputs/outputs, buffering,
+          heavy enrichment, routing, or parsing load kept \emph{off} the cluster.
+  \end{itemize}
+  \vfill
+  Know both exist; in this course we practice Logstash — the concepts
+  (patterns, typed fields, failure handling) transfer directly.
+\end{frame}
+
+\begin{frame}{Recap: the mental model}
+  \begin{enumerate}
+    \item An event = one line flowing through \textbf{input $\to$ filters (in order) $\to$ output}.
+    \item Debug with \textbf{stdin $\to$ rubydebug}; 30-second iterations; Grok Debugger for patterns.
+    \item \textbf{grok} for irregular text, \textbf{dissect} for fixed delimiters, \textbf{csv} for CSV. All extract \emph{strings}.
+    \item Then \textbf{normalize}: \code{date} $\to$ true \code{@timestamp}; \code{mutate convert/rename} $\to$ your schema.
+    \item \textbf{Enrich}: \code{geoip}, \code{useragent} — manufacture fields the log never had.
+    \item \textbf{Route} with conditionals on tags; parse failures $\to$ dead letter; \alert{nothing vanishes silently}.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Your toolbox for Lab 2}
+  \footnotesize
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+      \textbf{Running \& debugging}
+      \begin{itemize}
+        \item Logstash in Docker, mounted \code{pipeline/}
+        \item \code{stdin} + \code{stdout \{codec => rubydebug\}}
+        \item \code{file} input, \code{start\_position}, sincedb
+        \item Kibana Grok Debugger
+      \end{itemize}
+      \textbf{Parsing}
+      \begin{itemize}
+        \item \code{grok}: \code{HTTPD\_COMBINEDLOG}, custom patterns
+        \item \code{dissect} (fixed delimiters), \code{csv} + \code{columns}
+        \item \code{\_grokparsefailure} / \code{\_dissectfailure} / \code{\_csvparsefailure}
+      \end{itemize}
+    \column{0.48\textwidth}
+      \textbf{Normalizing \& enriching}
+      \begin{itemize}
+        \item \code{date} (\code{HTTPDATE}, \code{ISO8601}, timezone)
+        \item \code{mutate}: convert, rename, remove\_field, gsub
+        \item \code{geoip}, \code{useragent}
+      \end{itemize}
+      \textbf{Routing}
+      \begin{itemize}
+        \item conditionals: \code{if [f] == x}, \code{"t" in [tags]}
+        \item \code{drop\{\}} for noise
+        \item \code{elasticsearch} output, \code{\%\{+YYYY.MM.dd\}} indices
+        \item dead-letter routing on failure tags
+      \end{itemize}
+  \end{columns}
+  \vfill
+  \begin{docbox}
+    Allowed help in the lab: these slides + official Logstash docs
+    (\emph{elastic.co/docs}: file input, grok / dissect / csv / date / mutate /
+    geoip filters, conditionals, elasticsearch output, patterns list).
+  \end{docbox}
+\end{frame}
+
+\begin{frame}[standout]
+  Lab 2: 3.5 h, autonomous. \\
+  Three messy log sources, one pipeline to tame them. \\
+  \vspace{3mm}
+  Nothing gets lost on your watch.
+\end{frame}
+
+\end{document}

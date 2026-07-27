@@ -1,0 +1,117 @@
+% elkdoc.sty — shared style for ELK course *documents* (lab sheets, project brief)
+% Usage: \documentclass[11pt,a4paper]{article} + \usepackage{elkdoc}
+% Provides the same semantic vocabulary as elkcourse.sty (beamer):
+%   \code{...}, whybox / trapbox / demobox / docbox environments,
+%   listings languages json / logstash / yaml, elk colors,
+%   \labheader{<title>}{<subtitle>}{<duration/date line>}
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{elkdoc}[2026/07/26 ELK course document style]
+
+\RequirePackage[T1]{fontenc}
+\RequirePackage[utf8]{inputenc}
+\RequirePackage{lmodern}
+\RequirePackage[a4paper,margin=2.2cm]{geometry}
+\RequirePackage{listings}
+\RequirePackage{xcolor}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\RequirePackage{booktabs}
+\RequirePackage{enumitem}
+\RequirePackage{fontawesome5}
+\RequirePackage[most]{tcolorbox}
+\RequirePackage{titlesec}
+\RequirePackage{lastpage}
+\RequirePackage{fancyhdr}
+
+% ---------- Palette (identical to elkcourse.sty) ----------
+\definecolor{elkteal}{HTML}{00BFB3}
+\definecolor{elkblue}{HTML}{0077CC}
+\definecolor{elkpink}{HTML}{F04E98}
+\definecolor{elkyellow}{HTML}{FEC514}
+\definecolor{elkdark}{HTML}{1C1E23}
+\definecolor{elkgray}{HTML}{69707D}
+\definecolor{codebg}{HTML}{F5F7FA}
+
+% ---------- Section styling ----------
+\titleformat{\section}{\Large\bfseries\color{elkdark}}{\thesection}{0.8em}{}[\vspace{-0.6em}{\color{elkteal}\rule{\linewidth}{1.2pt}}]
+\titleformat{\subsection}{\large\bfseries\color{elkdark}}{\thesubsection}{0.8em}{}
+
+% ---------- Header / footer ----------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\itshape Data Pipeline — ELK Stack Course}
+\fancyhead[R]{\small\itshape\elkdocname}
+\fancyfoot[C]{\small\thepage\ / \pageref{LastPage}}
+\renewcommand{\headrulewidth}{0.4pt}
+\newcommand{\elkdocname}{}   % set by \labheader
+
+% ---------- Listings (identical languages to elkcourse.sty) ----------
+\lstdefinelanguage{json}{
+  morestring=[b]",
+  morecomment=[l]{//},
+  literate=
+    *{:}{{{\color{elkpink}{:}}}}{1}
+     {,}{{{\color{elkpink}{,}}}}{1}
+     {\{}{{{\color{elkblue}{\{}}}}{1}
+     {\}}{{{\color{elkblue}{\}}}}}{1}
+     {[}{{{\color{elkblue}{[}}}}{1}
+     {]}{{{\color{elkblue}{]}}}}{1},
+}
+\lstdefinelanguage{logstash}{
+  morekeywords={input,filter,output,if,else,in,and,or,not},
+  morestring=[b]",
+  morecomment=[l]{\#},
+}
+\lstdefinelanguage{yaml}{
+  morestring=[b]",
+  morecomment=[l]{\#},
+}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  keywordstyle=\color{elkblue}\bfseries,
+  stringstyle=\color{elkteal},
+  commentstyle=\color{elkgray}\itshape,
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  framerule=0pt,
+  xleftmargin=6pt,
+  framexleftmargin=6pt,
+  columns=fullflexible,
+  keepspaces=true,
+  upquote=true,
+}
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+% ---------- Semantic boxes (same names as the beamer style) ----------
+\newtcolorbox{whybox}[1][Expected result]{colback=elkteal!6,colframe=elkteal,
+  title={\faLightbulb\ #1},fonttitle=\bfseries,breakable}
+\newtcolorbox{trapbox}[1][Classic trap]{colback=elkpink!6,colframe=elkpink,
+  title={\faExclamationTriangle\ #1},fonttitle=\bfseries,breakable}
+\newtcolorbox{demobox}[1][Live demo]{colback=elkblue!6,colframe=elkblue,
+  title={\faDesktop\ #1},fonttitle=\bfseries,breakable}
+\newtcolorbox{docbox}[1][Documentation]{colback=elkyellow!10,colframe=elkyellow!70!black,
+  title={\faBook\ #1},fonttitle=\bfseries,breakable}
+\newtcolorbox{deliverbox}[1][Deliverable]{colback=elkdark!4,colframe=elkdark,
+  title={\faFileArchive\ #1},fonttitle=\bfseries,breakable}
+
+% ---------- Mission sections ----------
+\newcounter{mission}
+\newcommand{\mission}[2]{%  {title}{duration}
+  \stepcounter{mission}%
+  \section*{\faFlagCheckered\ Mission \themission\ — #1 \hfill \normalsize\normalfont\itshape #2}%
+  \addcontentsline{toc}{section}{Mission \themission\ — #1}}
+
+% ---------- Title block ----------
+% \labheader{Lab 1 — Elasticsearch}{3.5 h · autonomous · graded}{Session 2}
+\newcommand{\labheader}[3]{%
+  \renewcommand{\elkdocname}{#1}%
+  \begin{center}
+    {\color{elkteal}\rule{\linewidth}{2pt}}\\[0.8em]
+    {\Huge\bfseries #1}\\[0.5em]
+    {\large #2}\\[0.3em]
+    {\color{elkgray}\itshape #3}\\[0.5em]
+    {\color{elkteal}\rule{\linewidth}{2pt}}
+  \end{center}\vspace{1em}}

@@ -1,0 +1,158 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{../../common/elkdoc}
+
+\begin{document}
+\labheader{Lab 1 — Elasticsearch}{3.5 h · autonomous · graded deliverable}{Session 2 · Data Pipeline: Elasticsearch · Logstash · Kibana}
+
+\section*{Rules of the game}
+\begin{itemize}[itemsep=2pt]
+  \item You work \textbf{autonomously}, alone or in pairs. Instructors answer questions about the \emph{missions}, never about the \emph{solutions}.
+  \item Allowed help: \textbf{Course 1 slides} + the \textbf{official Elasticsearch documentation}. Nothing else.
+  \item Most missions state their \textbf{expected result} — use it to self-check. Values marked \faLock\ are verified at grading time.
+  \item Everything you need was covered in Course 1. If you are stuck, ask yourself: \emph{which slide was this?}
+\end{itemize}
+
+\begin{deliverbox}[Deliverable — graded /20 · deadline: \underline{\hspace{2.5cm}}]
+One file \code{answers.http} (or \code{.md}): every request you wrote, numbered by
+mission — replayable in Kibana Dev Tools — plus a short write-up for missions~1
+and~3 (5 lines each) explaining \emph{what} was wrong and \emph{why} your fix works.
+\end{deliverbox}
+
+\section*{Starter kit \& setup}
+\begin{lstlisting}[language=bash]
+lab1/
+|-- docker-compose.yml     # Elasticsearch + Kibana
+|-- data/movies.ndjson     # 10 000 movies, one JSON document per line
+|-- scripts/seed.sh        # half-finished loading script
+`-- LAB1.pdf               # this document
+\end{lstlisting}
+
+\begin{lstlisting}[language=bash]
+docker compose up -d
+curl localhost:9200          # Elasticsearch answers
+# Kibana Dev Tools: http://localhost:5601 -> Dev Tools
+\end{lstlisting}
+
+A document from the dataset looks like this:
+\begin{lstlisting}[language=json]
+{ "title": "Gentle Voyage 3",
+  "description": "A robot rescues a parallel world on the edge of space.",
+  "genres": ["Mystery"], "year": 1995, "released": "1995-01-18",
+  "rating": 4.3, "votes": 8837, "revenue": 106725,
+  "country": "FR", "runtime": 113 }
+\end{lstlisting}
+
+\begin{docbox}[Allowed documentation — bookmark these now]
+elastic.co/docs — sections \emph{Mapping}, \emph{Query DSL}, \emph{Aggregations},
+\emph{Bulk API}, \emph{Reindex}, \emph{Text analysis}.
+\end{docbox}
+
+\mission{A suspicious color}{$\sim$20 min}
+After loading the data (mission 2), your cluster is not \textcolor{elkteal}{\textbf{green}}.
+\begin{enumerate}
+  \item Find the health of the cluster and of the \code{movies} index.
+  \item Explain \textbf{in your write-up} why this happens on our setup — not just \emph{what} the color means, but \emph{why here}.
+  \item Make it green \textbf{without adding a node}, and prove it.
+\end{enumerate}
+\begin{whybox}
+\code{GET \_cat/indices?v} shows the \code{movies} index \textcolor{elkteal}{\textbf{green}}.
+\end{whybox}
+
+\mission{Finish the intern's script}{$\sim$40 min}
+\code{scripts/seed.sh} is supposed to load the 10\,000 movies into an index named
+\code{movies}. It is broken in \textbf{two} ways (both are documented in the
+script's comments — and both were on a Course 1 slide).
+\begin{enumerate}
+  \item \code{movies.ndjson} is \emph{not} in the format \code{\_bulk} expects.
+        Transform it (any tool: \code{awk}, \code{sed}, \code{python3}\ldots).
+  \item The provided \code{curl} call mangles the body it sends. Find the flag
+        that is wrong and explain \emph{what it destroys}.
+\end{enumerate}
+\begin{whybox}
+\begin{lstlisting}[language=bash]
+curl -s 'localhost:9200/movies/_count'   # -> {"count":10000, ...}
+\end{lstlisting}
+and the bulk response reports \code{"errors": false}.
+\end{whybox}
+
+\mission{The broken analytics}{$\sim$50 min}
+Your product manager runs two requests and both misbehave:
+\begin{lstlisting}[language=json]
+GET movies/_search
+{ "size": 0, "aggs": { "g": { "terms": { "field": "genres" } } } }
+
+GET movies/_search
+{ "sort": [ { "title": "asc" } ] }
+\end{lstlisting}
+\begin{enumerate}
+  \item Reproduce both problems and \emph{read the error message carefully} —
+        it names the exact concept you need. Diagnose \textbf{why} this happens
+        with our dynamically-mapped index (write-up).
+  \item The product manager found a workaround on StackOverflow:
+        \code{"field": "genres.keyword"} — and it works! Explain \emph{what}
+        that mysterious \code{.keyword} field is, where it came from, and why
+        relying on it everywhere is still poor index design (write-up).
+  \item Write an \textbf{explicit mapping} — think about \emph{every} field of
+        the document, not just these two — and migrate the data to an index
+        \code{movies-v2} \textbf{without re-running \code{seed.sh}}.
+  \item Prove that on \code{movies-v2} the terms aggregation on \code{genres}
+        works as-is, and that titles can be sorted alphabetically. \emph{Careful:
+        the title must \textbf{also} remain full-text searchable (mission 4
+        depends on it). One of these two goals may require adjusting the
+        request, not only the mapping.}
+\end{enumerate}
+\begin{whybox}
+The terms aggregation on \code{genres} returns \textbf{whole} genre names
+(e.g.\ \code{Science Fiction}); an alphabetical sort of titles returns
+\emph{Alizée in Winter} before \emph{Amélie of Montmartre}.
+\faLock\ Your mapping itself is reviewed at grading.
+\end{whybox}
+
+\mission{Ten searches}{$\sim$60 min}
+One query each, on \code{movies-v2}. Self-check values in brackets.
+\begin{enumerate}[itemsep=1pt]
+  \item Movies whose description mentions \emph{alien}. [1441]
+  \item Movies with \emph{exactly} the genre \code{Science Fiction}. [1027]
+  \item Movies from the 1990s (1990–1999 included). [2232]
+  \item Horror movies, \emph{not} comedies, rated $\geq 7$. [290]
+  \item Descriptions containing the \emph{exact phrase} ``space station''. [847]
+  \item The single best-rated movie of the 1980s. [\faLock]
+  \item French (\code{FR}) movies rated $\geq 8$. [122]
+  \item Movies with ``night'' in the \emph{title}. [603]
+  \item Sorted by votes (descending), pages of 10: the first movie of \textbf{page 3}. [\faLock]
+  \item Movies released on or after 2020-01-01 with revenue over one billion. [\faLock]
+\end{enumerate}
+\begin{trapbox}
+If a query returns 0 hits and you are \emph{sure} it shouldn't: one slide of
+Course 1 stated a rule about exactly this case.
+\end{trapbox}
+
+\mission{Five analytics}{$\sim$40 min}
+Each answer must come from a \textbf{single aggregation query} (\code{"size": 0},
+no client-side post-processing).
+\begin{enumerate}[itemsep=1pt]
+  \item Top 3 genres by number of movies. [Drama, Horror, Mystery]
+  \item Average rating per decade. [1990s $\to$ 5.80]
+  \item The genre with the highest \emph{average} revenue. [\faLock]
+  \item How many distinct countries appear in the catalog? [10]
+  \item The year with the highest \emph{total} revenue. [\faLock]
+\end{enumerate}
+
+\mission{Bonus — Héllo thère}{+2 points}
+The catalog contains titles like \emph{Amélie of Montmartre} or \emph{Léon the
+Quiet}. Searching \code{amelie} finds nothing.
+\begin{enumerate}
+  \item Build \code{movies-v3} where \code{match} on the title with
+        \code{amelie}, \code{leon}, \code{chateau}\ldots\ finds the accented titles.
+  \item Prove it with a before/after query pair.
+\end{enumerate}
+\emph{Hint-free zone. The documentation section you need is about analyzers and
+token filters.}
+
+\vspace{1.5em}
+\begin{center}
+  \color{elkgray}\itshape Ship \code{answers.http} + write-up before the deadline.\\
+  Next session: Course 2 — Logstash, or: why nobody types 10\,000 documents by hand.
+\end{center}
+
+\end{document}

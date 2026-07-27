@@ -1,0 +1,103 @@
+% elkcourse.sty — shared style for the ELK Stack course (Beamer)
+% Usage: \usepackage{elkcourse} in a beamer document.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{elkcourse}[2026/07/26 ELK course shared style]
+
+\RequirePackage[T1]{fontenc}
+\RequirePackage[utf8]{inputenc}
+\RequirePackage{lmodern}
+\RequirePackage{listings}
+\RequirePackage{xcolor}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\RequirePackage{booktabs}
+\RequirePackage{fontawesome5}
+
+% ---------- Theme ----------
+\usetheme{metropolis}
+\metroset{sectionpage=progressbar,numbering=fraction,progressbar=frametitle}
+
+% ---------- Palette (Elastic-inspired) ----------
+\definecolor{elkteal}{HTML}{00BFB3}
+\definecolor{elkblue}{HTML}{0077CC}
+\definecolor{elkpink}{HTML}{F04E98}
+\definecolor{elkyellow}{HTML}{FEC514}
+\definecolor{elkdark}{HTML}{1C1E23}
+\definecolor{elkgray}{HTML}{69707D}
+\definecolor{codebg}{HTML}{F5F7FA}
+
+\setbeamercolor{progress bar}{fg=elkteal}
+\setbeamercolor{title separator}{fg=elkteal}
+\setbeamercolor{frametitle}{bg=elkdark,fg=white}
+\setbeamercolor{alerted text}{fg=elkpink}
+\setbeamercolor{example text}{fg=elkblue}
+
+% ---------- Listings ----------
+\lstdefinelanguage{json}{
+  morestring=[b]",
+  morecomment=[l]{//},
+  literate=
+    *{:}{{{\color{elkpink}{:}}}}{1}
+     {,}{{{\color{elkpink}{,}}}}{1}
+     {\{}{{{\color{elkblue}{\{}}}}{1}
+     {\}}{{{\color{elkblue}{\}}}}}{1}
+     {[}{{{\color{elkblue}{[}}}}{1}
+     {]}{{{\color{elkblue}{]}}}}{1},
+}
+\lstdefinelanguage{logstash}{
+  morekeywords={input,filter,output,if,else,in,and,or,not},
+  morestring=[b]",
+  morecomment=[l]{\#},
+}
+\lstdefinelanguage{yaml}{
+  morestring=[b]",
+  morecomment=[l]{\#},
+  literate={-}{{-}}{1},
+}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  backgroundcolor=\color{codebg},
+  keywordstyle=\color{elkblue}\bfseries,
+  stringstyle=\color{elkteal},
+  commentstyle=\color{elkgray}\itshape,
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  framerule=0pt,
+  xleftmargin=6pt,
+  framexleftmargin=6pt,
+  columns=fullflexible,
+  keepspaces=true,
+  upquote=true,
+}
+
+% Inline code
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+% ---------- Semantic boxes ----------
+\newenvironment{whybox}[1][Why it matters]{%
+  \begin{block}{\faLightbulb\ #1}}{\end{block}}
+\newenvironment{trapbox}[1][Classic trap]{%
+  \begin{alertblock}{\faExclamationTriangle\ #1}}{\end{alertblock}}
+\newenvironment{demobox}[1][Live demo]{%
+  \begin{exampleblock}{\faDesktop\ #1}}{\end{exampleblock}}
+\newenvironment{docbox}[1][Documentation]{%
+  \begin{exampleblock}{\faBook\ #1}}{\end{exampleblock}}
+
+% Mission slide helper for labs
+\newcounter{mission}
+\newcommand{\missionframe}[2]{%
+  \stepcounter{mission}%
+  \begin{frame}[fragile,environment=missionenv]{Mission \themission\ — #1}#2\end{frame}}
+
+% ---------- Metadata helpers ----------
+\newcommand{\courselogo}{%
+  \begin{tikzpicture}[baseline]
+    \node[fill=elkteal,circle,minimum size=6pt,inner sep=0pt] {};
+    \node[fill=elkblue,circle,minimum size=6pt,inner sep=0pt,xshift=8pt] {};
+    \node[fill=elkpink,circle,minimum size=6pt,inner sep=0pt,xshift=16pt] {};
+  \end{tikzpicture}}
+
+\newcommand{\ELKfooter}[1]{\author{#1}\institute{Data Pipeline — ELK Stack Course}}

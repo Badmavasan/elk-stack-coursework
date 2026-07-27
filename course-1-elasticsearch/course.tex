@@ -1,0 +1,682 @@
+\documentclass[10pt,aspectratio=169]{beamer}
+\usepackage{../common/elkcourse}
+
+\title{Course 1 — Why ELK? \\ \& Elasticsearch from the Ground Up}
+\subtitle{Data Pipeline: Elasticsearch · Logstash · Kibana}
+\date{Session 1 — 3.5 h}
+\ELKfooter{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Today, in one slide}
+  \begin{enumerate}
+    \item \textbf{Part A (45 min)}. The problem: why does this stack exist at all?
+    \item \textbf{Part B (30 min)}. The architecture: Elasticsearch, Logstash, Kibana, and friends.
+    \item \textbf{Part C (2 h 15)}. Elasticsearch in depth: store, search, aggregate.
+  \end{enumerate}
+  \begin{whybox}
+    Everything seen today is \textbf{required} for Lab 1 (3.5 h, autonomous).
+    The last slide lists your toolbox; take notes with it in mind.
+  \end{whybox}
+\end{frame}
+
+% =====================================================================
+\section{Part A — The problem this stack solves}
+% =====================================================================
+
+\begin{frame}{Meet ShopFast}
+  Our running example for the \textbf{entire course}:
+  \begin{itemize}
+    \item An e-commerce site: catalog, cart, checkout, payment.
+    \item Runs on \textbf{20 servers}: nginx front-ends, application services, a payment service.
+    \item Each server writes its own log files, in its own format, on its own disk.
+  \end{itemize}
+  \vfill
+  \begin{center}
+    \begin{tikzpicture}[node distance=4mm, every node/.style={font=\scriptsize}]
+      \node[draw,fill=codebg,rounded corners] (n1) {nginx ×8};
+      \node[draw,fill=codebg,rounded corners,right=of n1] (app) {app services ×10};
+      \node[draw,fill=codebg,rounded corners,right=of app] (pay) {payment ×2};
+      \node[below=of n1] {\code{access.log}};
+      \node[below=of app] {\code{app.log}};
+      \node[below=of pay] {\code{payment.log}};
+    \end{tikzpicture}
+  \end{center}
+\end{frame}
+
+\begin{frame}{2:07 a.m. — the pager goes off}
+  \begin{alertblock}{Incident}
+    ``Some customers can't pay. Since when? How many? Which ones? Why?''
+  \end{alertblock}
+  \vfill
+  You are on call. You have \code{ssh} and \code{grep}. Four questions to answer:
+  \begin{enumerate}
+    \item \textbf{What} exactly is failing?
+    \item \textbf{Since when}?
+    \item \textbf{Who} is impacted: 1\% of checkouts or 80\%?
+    \item \textbf{Why}?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{The naive approach: ssh + grep × 20}
+\begin{lstlisting}[language=bash]
+for h in web01 web02 ... web20; do
+  ssh $h "grep -i 'error' /var/log/shopfast/*.log | tail -100"
+done
+\end{lstlisting}
+  Why this breaks down:
+  \begin{itemize}
+    \item \textbf{No correlation}: the payment error on \code{pay01} and the timeout on \code{web07} are the same request, but you cannot see it.
+    \item \textbf{No ordering}: 20 interleaved timelines, clocks not even in sync.
+    \item \textbf{No aggregate view}: ``how many failures per minute?'' means \code{grep | wc -l} × 20, by hand, per minute.
+    \item \textbf{Logs rotate}: the beginning of the incident may already be compressed or gone.
+    \item \textbf{Grep is sequential}: full scan of every file, every time you refine the question.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Second naive approach: put logs in SQL}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+      \textbf{What you hope for}
+      \begin{itemize}
+        \item Central storage \faCheck
+        \item \code{WHERE ts BETWEEN ...} \faCheck
+      \end{itemize}
+    \column{0.5\textwidth}
+      \textbf{What you get}
+      \begin{itemize}
+        \item Rigid schema vs.\ 15 log formats
+        \item \code{LIKE '\%card declined\%'} = full table scan
+        \item No relevance ranking, no fuzzy matching
+        \item Write-heavy load a transactional DB is not built for
+      \end{itemize}
+  \end{columns}
+  \vfill
+  \begin{whybox}
+    Logs are \textbf{semi-structured text} arriving as a \textbf{continuous high-volume stream},
+    queried by \textbf{full-text search and aggregations}. That workload is what a
+    \emph{search engine} is built for, not a relational database.
+  \end{whybox}
+\end{frame}
+
+\begin{frame}{What we actually need}
+  \begin{center}
+    \begin{tikzpicture}[node distance=5mm and 7mm,
+        stage/.style={draw,rounded corners,fill=codebg,minimum height=8mm,font=\small,align=center},
+        arr/.style={-{Stealth},thick,elkgray}]
+      \node[stage] (c) {\textbf{Centralize}\\one place};
+      \node[stage,right=of c] (p) {\textbf{Parse}\\structure};
+      \node[stage,right=of p] (i) {\textbf{Index}\\fast search};
+      \node[stage,right=of i] (a) {\textbf{Aggregate}\\numbers};
+      \node[stage,right=of a] (v) {\textbf{Visualize}\\\& alert};
+      \draw[arr] (c) -- (p); \draw[arr] (p) -- (i);
+      \draw[arr] (i) -- (a); \draw[arr] (a) -- (v);
+    \end{tikzpicture}
+  \end{center}
+  \vfill
+  This five-step chain \textbf{is} the definition of a log/data pipeline,
+  and each step maps to a tool you will learn in this course.
+\end{frame}
+
+\begin{frame}[fragile]{Demo 1 — the ``wow'' moment}
+  \begin{demobox}
+    Folder \code{demos/messy-logs/}: 5 simulated servers, $\sim$50\,000 lines.
+    \begin{enumerate}
+      \item Answer the 2 a.m.\ questions with \code{grep}. (Painful, slow, incomplete.)
+      \item Same data pre-loaded in Elasticsearch. One query:
+    \end{enumerate}
+\begin{lstlisting}[language=bash]
+curl -s 'localhost:9200/shopfast-*/_search' -H 'Content-Type: application/json' -d '{
+  "query": { "bool": { "filter": [
+    { "term":  { "service": "payment" } },
+    { "range": { "@timestamp": { "gte": "now-2h" } } },
+    { "match": { "message": "declined" } } ] } },
+  "aggs": { "per_minute": { "date_histogram": {
+      "field": "@timestamp", "fixed_interval": "1m" } } } }'
+\end{lstlisting}
+    Answer in $\sim$10 ms: what, since when, how many per minute.
+  \end{demobox}
+  \emph{Don't worry about the syntax: by the end of today you will write this yourself.}
+\end{frame}
+
+\begin{frame}{Where you meet this stack in the real world}
+  \begin{itemize}
+    \item \textbf{Observability / log analytics}: our course scenario. The historic use case.
+    \item \textbf{Security (SIEM)}: same pipeline, the events are auth logs, firewall logs, audit trails.
+    \item \textbf{Product search}: the search bar of e-commerce sites, wikis, documentation portals.
+    \item \textbf{Metrics \& APM}: time series, traces.
+  \end{itemize}
+  \vfill
+  Same engine, same concepts, different data. \\
+  \textbf{Skills from this course transfer across all four.}
+\end{frame}
+
+% =====================================================================
+\section{Part B — Architecture of the stack}
+% =====================================================================
+
+\begin{frame}{The ELK data flow}
+  \begin{center}
+    \begin{tikzpicture}[node distance=6mm and 4mm,
+        comp/.style={draw,rounded corners,minimum height=11mm,minimum width=21mm,align=center,font=\small\bfseries},
+        opt/.style={comp,dashed,fill=white},
+        arr/.style={-{Stealth},very thick,elkgray}]
+      \node[comp,fill=codebg] (src) {Sources\\\tiny logs, apps, DBs};
+      \node[opt,right=of src] (beats) {Beats\\\tiny lightweight shippers};
+      \node[comp,fill=elkyellow!30,right=of beats] (ls) {Logstash\\\tiny parse \& enrich};
+      \node[comp,fill=elkteal!30,right=of ls] (es) {Elasticsearch\\\tiny store, search, aggregate};
+      \node[comp,fill=elkpink!20,right=of es] (kb) {Kibana\\\tiny explore \& alert};
+      \draw[arr] (src) -- (beats);
+      \draw[arr] (beats) -- (ls);
+      \draw[arr] (ls) -- (es);
+      \draw[arr] (es) -- (kb);
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item \textbf{Elasticsearch}, the core: a distributed JSON document store and search engine. Everything else revolves around it.
+    \item \textbf{Logstash}, the ingestion layer: turns raw lines into clean, typed, enriched JSON.
+    \item \textbf{Kibana}, the window: exploration, dashboards, alerting. Stores nothing itself.
+    \item \emph{Beats (dashed)}: optional lightweight agents that ship data from machines; often paired with Logstash.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The pattern is universal, the boxes are swappable}
+  \begin{center}
+    \resizebox{\textwidth}{!}{%
+    \begin{tikzpicture}[
+        role/.style={font=\small\bfseries,text=elkdark},
+        ours/.style={draw,rounded corners,fill=elkteal!25,minimum width=25mm,minimum height=7mm,font=\scriptsize\bfseries},
+        alt/.style={draw,dashed,rounded corners,fill=white,text=elkgray,minimum width=25mm,minimum height=7mm,font=\scriptsize,align=center},
+        arr/.style={-{Stealth},very thick,elkgray}]
+      % column positions
+      \foreach \x/\rolename/\ourpick/\alts in {
+        0/{Collect}/{log files, Beats}/{Fluent Bit\\rsyslog},
+        3.1/{Buffer \tiny(optional)}/{none in our labs}/{Kafka\\Redis},
+        6.2/{Parse \& enrich}/{Logstash}/{Fluentd\\ES ingest pipelines},
+        9.3/{Store \& search}/{Elasticsearch}/{OpenSearch\\Loki},
+        12.4/{Explore \& alert}/{Kibana}/{Grafana}}{
+        \node[role]  at (\x, 1.5) {\rolename};
+        \node[ours] (our\x)  at (\x, 0.55) {\ourpick};
+        \node[alt]  at (\x, -0.75) {\alts};
+      }
+      \draw[arr] (1.35,0.55) -- (1.75,0.55);
+      \draw[arr] (4.45,0.55) -- (4.85,0.55);
+      \draw[arr] (7.55,0.55) -- (7.95,0.55);
+      \draw[arr] (10.65,0.55) -- (11.05,0.55);
+      \node[font=\scriptsize\bfseries,text=elkteal!60!black] at (-1.9, 0.55) {this course};
+      \node[font=\scriptsize,text=elkgray] at (-1.9, -0.75) {swappable};
+    \end{tikzpicture}}
+  \end{center}
+  \vfill
+  \begin{itemize}
+    \item Every box answers a \textbf{role} in the chain; the roles never change, the logos do.
+    \item A buffer (Kafka/Redis) is added in front when ingestion spikes must never be lost.
+    \item Elasticsearch itself can do light parsing (\emph{ingest pipelines}; more in Course 2).
+  \end{itemize}
+  \vfill
+  \begin{whybox}
+    Learn the \emph{roles} here, with the Elastic stack. Swap any box later in your
+    career; your skills survive the swap.
+  \end{whybox}
+\end{frame}
+
+\begin{frame}{How this course maps onto the architecture}
+  \begin{center}
+    \begin{tabular}{lll}
+      \toprule
+      Session & Component & You will be able to\ldots \\
+      \midrule
+      Today + Lab 1 & Elasticsearch & store, search, aggregate JSON documents \\
+      Course 2 + Lab 2 & Logstash & turn raw logs into clean documents \\
+      Course 3 + Lab 3 & Kibana & build dashboards \& alerts on top \\
+      Final project & All of it & run the full pipeline on an unseen dataset \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \vfill
+  We start with Elasticsearch because \textbf{everything else depends on it}:
+  you cannot judge a Logstash pipeline or a Kibana dashboard without understanding
+  what a well-indexed document looks like.
+\end{frame}
+
+% =====================================================================
+\section{Part C — Elasticsearch}
+% =====================================================================
+
+\begin{frame}{What Elasticsearch is}
+  \begin{itemize}
+    \item A \textbf{distributed}, \textbf{RESTful} \textbf{search and analytics engine}.
+    \item Stores \textbf{JSON documents}: schema-flexible, no tables, no joins.
+    \item Built on \textbf{Apache Lucene} (the indexing library); Elasticsearch adds the distribution, the REST API, the cluster management.
+    \item \textbf{Near-real-time}: a document is searchable $\sim$1 s after being indexed.
+    \item You talk to it \textbf{only} through HTTP + JSON: \code{curl}, Kibana Dev Tools, any language client.
+  \end{itemize}
+  \vfill
+  \begin{demobox}
+    \code{docker compose up} (our \code{setup/} kit) then:
+    \code{curl localhost:9200} $\to$ version banner, cluster name. That's the whole handshake.
+  \end{demobox}
+\end{frame}
+
+\begin{frame}{Core vocabulary}
+  \footnotesize
+  \begin{center}
+    \begin{tabular}{@{}l p{4.6cm} p{6.4cm}@{}}
+      \toprule
+      Term & Meaning & On ShopFast, concretely \\
+      \midrule
+      \textbf{Document} & one JSON object & the 2:07 a.m.\ failed payment of order
+        \code{1234}, parsed: \code{\{"service": "payment", "level": "ERROR", \ldots\}} \\
+      \textbf{Index} & a named collection of documents & \code{shopfast-web-2026.07.26}: all web
+        logs of July 26 \\
+      \textbf{Shard} & a slice of an index, the unit of distribution & that day's
+        web logs cut into 3 slices, so 3 machines each search their third in parallel \\
+      \textbf{Replica} & a copy of a shard, the unit of resilience & the spare copy
+        of each slice, kept on a \emph{different} machine: one server burns, no log lost \\
+      \textbf{Node} & one Elasticsearch process & one container/VM of the logging
+        platform, e.g.\ \code{es-node-1} \\
+      \textbf{Cluster} & the nodes acting as one system & the 3 \code{es-node-*}
+        together, answering as one on \code{:9200} \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \vfill
+  Rough analogy (handle with care): index $\approx$ table, document $\approx$ row,
+  field $\approx$ column. But no joins, no transactions.
+\end{frame}
+
+\begin{frame}{Shards \& replicas, visually}
+  One index, 3 shards, 1 replica each, spread over 3 nodes:
+  \begin{center}
+    \begin{tikzpicture}[
+        prim/.style={draw,fill=elkteal!35,minimum width=17mm,minimum height=8mm,font=\scriptsize\bfseries},
+        repl/.style={draw,fill=elkteal!10,dashed,minimum width=17mm,minimum height=8mm,font=\scriptsize},
+        nodebox/.style={draw,rounded corners,inner sep=3mm,fill=codebg}]
+      \node[prim] (p0) {P0};
+      \node[repl,below=2mm of p0] (r2) {R2};
+      \node[prim,right=14mm of p0] (p1) {P1};
+      \node[repl,below=2mm of p1] (r0) {R0};
+      \node[prim,right=14mm of p1] (p2) {P2};
+      \node[repl,below=2mm of p2] (r1) {R1};
+      \begin{scope}[on background layer]
+        \node[nodebox,fit=(p0)(r2),label=above:{\scriptsize node 1}] {};
+        \node[nodebox,fit=(p1)(r0),label=above:{\scriptsize node 2}] {};
+        \node[nodebox,fit=(p2)(r1),label=above:{\scriptsize node 3}] {};
+      \end{scope}
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item A document is routed to exactly \textbf{one primary} (P$n$); its \textbf{replica} (R$n$) lives on a \emph{different} node.
+    \item Node 2 dies? P1 is lost, but R1 on node 3 is promoted to primary. No data loss.
+    \item Searches are fanned out to all shards in parallel: that is the horizontal scaling story.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Cluster health — and the famous yellow}
+\begin{lstlisting}[language=bash]
+GET _cat/health?v
+GET _cat/indices?v
+GET _cluster/health
+\end{lstlisting}
+  \begin{itemize}
+    \item \textcolor{elkteal}{\textbf{green}}: all shards and replicas allocated.
+    \item \textcolor{elkyellow!70!black}{\textbf{yellow}}: all \emph{primary} shards fine, some \emph{replicas} not allocated.
+    \item \textcolor{elkpink}{\textbf{red}}: at least one primary shard missing: data unavailable.
+  \end{itemize}
+  \begin{trapbox}
+    A single-node cluster with default settings is often \textbf{yellow}. Think about it:
+    where would the replica of a shard go, if there is only one node?
+    \emph{(You will meet this in Lab 1, mission 1; remember this slide.)}
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}[fragile]{Why is search fast? The inverted index}
+  A forward scan (grep, SQL \code{LIKE}) reads \emph{every} document.
+  An \textbf{inverted index} maps each \emph{term} to the documents containing it:
+  \vfill
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=3mm and 12mm,
+        doc/.style={draw,fill=codebg,rounded corners,align=left,inner sep=2mm},
+        termn/.style={draw,fill=elkteal!20,rounded corners,inner sep=1.5mm},
+        arr/.style={-{Stealth},elkgray}]
+      \node[doc] (d7)  {doc 7: ``card \textbf{declined}''};
+      \node[doc,below=of d7] (d19) {doc 19: ``\textbf{declined}: card expired''};
+      \node[doc,below=of d19] (d3)  {doc 3: ``upstream timeout''};
+      \node[termn,right=of d7] (t1) {card};
+      \node[termn,below=of t1] (t2) {declined};
+      \node[termn,below=of t2] (t3) {timeout};
+      \draw[arr] (d7) -- (t1); \draw[arr] (d7) -- (t2);
+      \draw[arr] (d19) -- (t1); \draw[arr] (d19) -- (t2);
+      \draw[arr] (d3) -- (t3);
+      \node[right=6mm of t1] {$\to$ 2, 7, 19};
+      \node[right=6mm of t2] {$\to$ 7, 19, 44};
+      \node[right=6mm of t3] {$\to$ 3, 8};
+    \end{tikzpicture}
+  \end{center}
+  \vfill
+  Searching ``card declined'' = intersect two sorted lists $\to$ docs 7, 19. No scan.
+  Exactly like the index at the back of a book: you don't reread the book, you look up the word.
+\end{frame}
+
+\begin{frame}[fragile]{Analysis: how text becomes terms}
+  At indexing time, \code{text} fields go through an \textbf{analyzer}:
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=6mm,
+        box/.style={draw,rounded corners,fill=codebg,inner sep=2mm,align=center},
+        arr/.style={-{Stealth},thick,elkgray}]
+      \node[box] (raw) {``Payment DECLINED:\\card expired!''};
+      \node[box,fill=elkyellow!25,right=of raw] (tok) {tokenizer\\\tiny split on non-letters};
+      \node[box,fill=elkyellow!25,right=of tok] (low) {lowercase\\filter};
+      \node[box,fill=elkyellow!25,right=of low] (stem) {stemmer, stopwords\\\tiny (optional)};
+      \node[box,fill=elkteal!20,right=of stem] (out) {\code{payment}\\\code{declined}\\\code{card} \code{expired}};
+      \draw[arr] (raw) -- (tok); \draw[arr] (tok) -- (low);
+      \draw[arr] (low) -- (stem); \draw[arr] (stem) -- (out);
+    \end{tikzpicture}
+  \end{center}
+\begin{lstlisting}[language=json]
+POST _analyze
+{ "analyzer": "standard", "text": "Payment DECLINED: card expired!" }
+// -> terms: [payment, declined, card, expired]
+\end{lstlisting}
+  \begin{demobox}
+    Try \code{english} analyzer on the same text: \code{declined} $\to$ \code{declin} (stemming).
+    The \emph{same} analysis is applied to your \emph{query} text; that's why
+    ``Declining'' can match ``declined''.
+  \end{demobox}
+\end{frame}
+
+\begin{frame}{\code{text} vs \code{keyword} — the most important mapping decision}
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+      \textbf{\code{text}}
+      \begin{itemize}
+        \item Analyzed (tokenized, lowercased)
+        \item For \textbf{full-text search}: messages, descriptions, titles
+        \item \emph{Not} suitable for sorting, aggregations, exact filtering
+      \end{itemize}
+    \column{0.5\textwidth}
+      \textbf{\code{keyword}}
+      \begin{itemize}
+        \item Stored \textbf{as-is}, one single term
+        \item For \textbf{exact values}: status codes, country codes, service names, IDs
+        \item Sortable, aggregatable, filterable
+      \end{itemize}
+  \end{columns}
+  \vfill
+  \begin{trapbox}[When you let Elasticsearch guess]
+    Dynamic mapping can't know which of the two you meant, so it stores every
+    string \textbf{both ways}: \code{genres} as \code{text} \emph{and} a hidden
+    copy \code{genres.keyword} as \code{keyword}. Result:
+    \begin{itemize}
+      \item aggregate/sort on \code{genres} $\to$ error (\emph{``Fielddata is disabled\ldots''}): it's the \code{text} one;
+      \item on \code{genres.keyword} $\to$ works, but every string is indexed \textbf{twice}. Choosing yourself is Lab 1, mission 3.
+    \end{itemize}
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}[fragile]{From theory to practice: talking to Elasticsearch}
+  So far we know \emph{how} Elasticsearch stores and indexes. Now we drive it.
+  \begin{itemize}
+    \item Every interaction is an HTTP call; there is no other door. Loading the
+          ShopFast logs, fixing a document, deleting an index: all REST requests.
+    \item The four basic operations on documents are called \textbf{CRUD}:
+          \textbf{C}reate, \textbf{R}ead, \textbf{U}pdate, \textbf{D}elete.
+  \end{itemize}
+  \begin{whybox}
+    CRUD is the plumbing everything else stands on: Lab 1's \code{seed.sh}, and
+    even Logstash's Elasticsearch output (Course 2), are just these calls
+    industrialized. Master them first, search comes right after.
+  \end{whybox}
+\end{frame}
+
+\begin{frame}[fragile]{CRUD: create and read documents}
+\begin{lstlisting}[language=json]
+PUT movies/_doc/1              // index with my ID (create or overwrite)
+{ "title": "Alien", "year": 1979, "rating": 8.5 }
+
+POST movies/_doc               // index with auto-generated ID
+{ "title": "Aliens", "year": 1986 }
+
+GET movies/_doc/1              // read back by ID
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{PUT} with your own ID: idempotent, good when documents have a natural key.
+    \item \code{POST} auto-ID: good for append-only streams like logs.
+    \item The index is \textbf{created on first write} if it does not exist,
+          with guessed types (next slides).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{CRUD: update and delete}
+\begin{lstlisting}[language=json]
+POST movies/_update/1
+{ "doc": { "rating": 8.6 } }   // partial update
+
+DELETE movies/_doc/1
+DELETE movies                   // deletes the WHOLE index. No confirmation.
+\end{lstlisting}
+  \begin{itemize}
+    \item Documents are actually \emph{immutable}: an update = read + reindex a new version (\code{\_version} increments).
+    \item Deleting an index is instantaneous and unrecoverable. Muscle memory: \emph{read twice, delete once}.
+  \end{itemize}
+  \begin{demobox}
+    All of this runs in \textbf{Kibana Dev Tools} (\code{http://localhost:5601} $\to$ Dev Tools):
+    autocompletion, history, and you can keep your query file. This is your main lab tool.
+  \end{demobox}
+\end{frame}
+
+\begin{frame}[fragile]{Dynamic mapping: convenient, then dangerous}
+  Index a document into a fresh index and Elasticsearch \textbf{guesses} the types:
+\begin{lstlisting}[language=json]
+PUT demo/_doc/1
+{ "status": "500", "ip": "10.0.0.7", "when": "2026-07-26" }
+GET demo/_mapping
+\end{lstlisting}
+  The guessing rules: the \emph{first} value seen for a field decides its type,
+  and that decision is written into the mapping \textbf{permanently}.
+  \begin{itemize}
+    \item JSON string $\to$ \code{text} (plus the \code{.keyword} copy from the
+          previous slide). So \code{"500"} above is \emph{text}: no
+          \code{range} query, no average, ever, because it is not a number.
+    \item Whole number $\to$ \code{long}; decimal $\to$ \code{float};
+          \code{true}/\code{false} $\to$ \code{boolean}; date-shaped string $\to$ \code{date}.
+    \item First value wins: doc 1 sends \code{"amount": 10}, the field is mapped
+          \code{long}. Doc 2 sends \code{"amount": 10.5}: accepted without error,
+          but \emph{indexed as} \code{10}. Every sum or average is now computed
+          on the truncated value, while \code{\_source} still displays 10.5.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Explicit mappings: say what you mean}
+\begin{lstlisting}[language=json]
+PUT movies
+{ "mappings": { "properties": {
+    "title":   { "type": "text" },
+    "genres":  { "type": "keyword" },
+    "year":    { "type": "integer" },
+    "rating":  { "type": "float" },
+    "released":{ "type": "date" },
+    "location":{ "type": "geo_point" }
+} } }
+\end{lstlisting}
+  Core types to know: \code{text}, \code{keyword}, \code{integer}/\code{long}, \code{float}/\code{double},
+  \code{date}, \code{boolean}, \code{ip}, \code{geo\_point}.
+  \begin{trapbox}
+    You \textbf{cannot change} the type of an existing field. The fix is always:
+    new index with the right mapping $\to$ \code{\_reindex}.
+\begin{lstlisting}[language=json]
+POST _reindex
+{ "source": { "index": "movies" }, "dest": { "index": "movies-v2" } }
+\end{lstlisting}
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}[fragile]{Searching: \code{match} — full-text}
+\begin{lstlisting}[language=json]
+GET movies/_search
+{ "query": { "match": { "description": "space alien horror" } } }
+\end{lstlisting}
+  \begin{itemize}
+    \item The query text is \textbf{analyzed} with the same analyzer as the field.
+    \item Documents matching \emph{any} term are returned, \textbf{ranked by relevance} (\code{\_score}).
+    \item \code{"operator": "and"} requires all terms; \code{match\_phrase} requires the exact sequence.
+  \end{itemize}
+  Results arrive in \code{hits.hits}, best first; \code{hits.total.value} counts matches.
+\end{frame}
+
+\begin{frame}[fragile]{Searching: \code{term} — exact values (and the classic trap)}
+\begin{lstlisting}[language=json]
+GET movies/_search
+{ "query": { "term": { "genres": "Horror" } } }        // keyword field: OK
+GET movies/_search
+{ "query": { "term": { "title": "Alien" } } }          // text field: 0 hits. Why?
+\end{lstlisting}
+  \begin{trapbox}
+    \code{term} does \textbf{no analysis}: it looks up the exact bytes \code{Alien}.
+    But the \code{text} field stored the analyzed term \code{alien} (lowercased).
+    \textbf{Rule:} \code{term}/exact filters on \code{keyword} fields;
+    \code{match} on \code{text} fields.
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}[fragile]{Searching: \code{range}, sort, pagination}
+\begin{lstlisting}[language=json]
+GET movies/_search
+{ "query": { "range": { "year": { "gte": 1990, "lt": 2000 } } },
+  "sort":  [ { "rating": "desc" } ],
+  "from": 0, "size": 20 }
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{gte}/\code{gt}/\code{lte}/\code{lt}; dates too: \code{"gte": "now-2h"}.
+    \item \code{sort} replaces relevance ordering; sort on \code{keyword}/numeric/date fields, never on \code{text}.
+    \item \code{from}/\code{size}: classic pagination (fine up to $\sim$10\,000 hits).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Combining: the \code{bool} query}
+\begin{lstlisting}[language=json]
+GET movies/_search
+{ "query": { "bool": {
+    "must":     [ { "match": { "description": "alien" } } ],
+    "filter":   [ { "term":  { "genres": "Horror" } },
+                  { "range": { "year": { "gte": 1980 } } } ],
+    "must_not": [ { "term":  { "genres": "Comedy" } } ],
+    "should":   [ { "range": { "rating": { "gte": 8 } } } ]
+} } }
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{must}: required, contributes to the score.
+    \item \code{filter}: required, \textbf{no scoring}, cacheable; put exact conditions here.
+    \item \code{must\_not}: excludes. \quad \code{should}: optional, boosts the score.
+  \end{itemize}
+  This one query shape covers 90\% of real-world searches. Master it.
+\end{frame}
+
+\begin{frame}[fragile]{Aggregations: GROUP BY on steroids}
+  Metric aggs compute numbers; bucket aggs group documents.
+\begin{lstlisting}[language=json]
+GET movies/_search
+{ "size": 0,
+  "aggs": {
+    "by_genre": { "terms": { "field": "genres", "size": 10 },
+      "aggs": { "avg_rating": { "avg": { "field": "rating" } } } }
+} }
+\end{lstlisting}
+  \begin{itemize}
+    \item \code{size: 0}: we want buckets, not documents.
+    \item Buckets: \code{terms}, \code{date\_histogram}, \code{histogram}, \code{range}.
+    \item Metrics: \code{avg}, \code{sum}, \code{min}, \code{max}, \code{cardinality} (distinct count).
+    \item \textbf{Nesting} is the superpower: per genre $\to$ per decade $\to$ average rating.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Aggregations on time: \code{date\_histogram}}
+\begin{lstlisting}[language=json]
+GET shopfast-*/_search
+{ "size": 0,
+  "query": { "term": { "service": "payment" } },
+  "aggs": { "per_hour": {
+      "date_histogram": { "field": "@timestamp", "fixed_interval": "1h" },
+      "aggs": { "revenue": { "sum": { "field": "amount" } } } } } }
+\end{lstlisting}
+  \begin{demobox}
+    ShopFast revenue per hour, errors per minute: this is Demo 1's query, which you
+    now fully understand. And it is \emph{exactly} what Kibana will draw for us in Course 3:
+    every chart is an aggregation underneath.
+  \end{demobox}
+\end{frame}
+
+\begin{frame}[fragile]{Loading data at scale: the \code{\_bulk} API}
+  Indexing 10\,000 documents one by one = 10\,000 HTTP round-trips. Instead:
+\begin{lstlisting}[language=json]
+POST _bulk
+{ "index": { "_index": "movies" } }
+{ "title": "Alien", "year": 1979 }
+{ "index": { "_index": "movies" } }
+{ "title": "Aliens", "year": 1986 }
+\end{lstlisting}
+  \begin{itemize}
+    \item NDJSON: alternating \textbf{action line} / \textbf{document line}, one per line.
+    \item The body \textbf{must end with a newline}; \code{Content-Type: application/x-ndjson}.
+    \item Check the response: \code{"errors": true} means \emph{some} items failed while the call overall looked fine.
+  \end{itemize}
+  \begin{whybox}
+    Lab 1 gives you 10\,000 movies as \emph{plain} JSON lines and a half-written
+    \code{seed.sh}. Turning one into the other is mission 2. Everything you need is on this slide.
+  \end{whybox}
+\end{frame}
+
+\begin{frame}{Recap: the mental model}
+  \begin{enumerate}
+    \item Documents are JSON; indices hold them; shards distribute them; replicas protect them.
+    \item Search is fast because of the \textbf{inverted index}; text becomes terms through \textbf{analysis}.
+    \item \code{text} is for searching words; \code{keyword} is for exact values, sorting, aggregating.
+    \item Mappings are forever $\to$ think, then \code{PUT} the mapping, then load; fix mistakes with \code{\_reindex}.
+    \item \code{bool} + \code{match}/\code{term}/\code{range} covers most queries; aggregations answer the numeric questions.
+    \item \code{\_bulk} for loading anything bigger than a handful of documents.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Your toolbox for Lab 1}
+  \small
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+      \textbf{Operations}
+      \begin{itemize}
+        \item \code{GET \_cat/health}, \code{\_cat/indices}
+        \item \code{\_cluster/health}, replica settings
+        \item Kibana Dev Tools
+      \end{itemize}
+      \textbf{Data in}
+      \begin{itemize}
+        \item \code{PUT index} with mappings
+        \item \code{PUT/POST \_doc}, \code{\_update}, \code{DELETE}
+        \item \code{\_bulk} (NDJSON), \code{\_reindex}
+      \end{itemize}
+    \column{0.48\textwidth}
+      \textbf{Data out}
+      \begin{itemize}
+        \item \code{match}, \code{match\_phrase}, \code{term}, \code{range}
+        \item \code{bool} (must / filter / must\_not / should)
+        \item \code{sort}, \code{from}/\code{size}
+        \item \code{terms}, \code{date\_histogram}, metric aggs, nesting
+        \item \code{\_analyze} for debugging
+      \end{itemize}
+  \end{columns}
+  \vfill
+  \begin{docbox}
+    Your only allowed help in the lab: the official Elasticsearch documentation
+    (\emph{elastic.co/docs}, sections mapping, query DSL, aggregations, bulk API)
+    and these slides.
+  \end{docbox}
+\end{frame}
+
+\begin{frame}[standout]
+  Lab 1: 3.5 h, autonomous. \\
+  Starter kit in \code{lab1/}, graded deliverable. \\
+  See you on the other side.
+\end{frame}
+
+\end{document}

@@ -1,0 +1,28 @@
+# --- Instructor-only material: never distribute to students ---
+# (answer keys, grading baremes, incident ground truth, demo run-books)
+**/instructor/
+**/demos/
+PLAN.md
+
+# --- LaTeX build artifacts ---
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.nav
+*.out
+*.snm
+*.synctex.gz
+*.toc
+*.vrb
+
+# --- Generated at runtime by students ---
+course-2-logstash/lab2/logs/*
+final-project/kits/*/logs/*
+!**/.gitkeep
+
+# --- Editor / OS noise ---
+.DS_Store
+*.swp

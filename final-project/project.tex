@@ -1,0 +1,241 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{../common/elkdoc}
+\usepackage{amssymb}
+
+\begin{document}
+
+\labheader{Final Project — Run It In Production}
+  {Elasticsearch · Logstash · Kibana, end to end, on a domain you have never seen}
+  {Teams of 2–3 · 4 h in-lab + homework · defense 15 min · Sessions 7+}
+
+\section{The brief}
+
+For three weeks you were ShopFast's data-pipeline team. Now you change jobs.
+
+Your team receives a \textbf{new domain} — an IoT device fleet, a bank's
+transaction platform, or a CDN — with its own log generator producing
+\textbf{three heterogeneous sources} (and, like real life, $\sim$2\,\% of garbage
+lines). You will build the \textbf{complete pipeline}: ingestion, storage,
+dashboard, alerting — reproducible with one \code{docker compose up}.
+
+\begin{itemize}[nosep]
+  \item Teams of \textbf{2–3}. One kit per team (\code{kits/<domain>/}) — kits
+        differ, copying is pointless.
+  \item Everything you need was taught in Courses 1–3 and practiced in Labs 1–3.
+  \item The kit's \code{README.md} documents the sources \emph{only by example
+        lines} — reverse-engineering the formats is part of the job.
+  \item Hidden in every kit's data: \textbf{one anomaly} (an incident, a burst,
+        a collapse). Your dashboard must reveal it and your alert must catch it.
+\end{itemize}
+
+\section{Target architecture}
+
+\begin{center}
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[node distance=6mm and 9mm,
+      comp/.style={draw,rounded corners,minimum height=11mm,minimum width=25mm,align=center,font=\small\bfseries},
+      arr/.style={-{Stealth},very thick,elkgray},
+      lbl/.style={font=\footnotesize\itshape,text=elkgray}]
+    \node[comp,fill=codebg] (gen) {generator\\\footnotesize (provided)};
+    \node[comp,fill=codebg,right=of gen] (logs) {logs/\\\footnotesize 3 sources + garbage};
+    \node[comp,fill=elkyellow!30,right=of logs] (ls) {Logstash\\\footnotesize parse, type, enrich};
+    \node[comp,fill=elkteal!30,right=of ls] (es) {Elasticsearch\\\footnotesize explicit mappings};
+    \node[comp,fill=elkpink!20,above right=2mm and 9mm of es] (dash) {Dashboard\\\footnotesize 8 questions};
+    \node[comp,fill=elkpink!20,below right=2mm and 9mm of es] (alert) {Alert rule\\\footnotesize fires on the anomaly};
+    \node[comp,fill=elkgray!20,below=8mm of ls] (dlq) {dead letter\\\footnotesize nothing lost};
+    \draw[arr] (gen) -- (logs);
+    \draw[arr] (logs) -- (ls);
+    \draw[arr] (ls) -- (es);
+    \draw[arr] (ls) -- (dlq) node[midway,lbl,right=1mm] {malformed};
+    \draw[arr] (es) -- (dash);
+    \draw[arr] (es) -- (alert);
+  \end{tikzpicture}}
+\end{center}
+
+\section{Deliverables}
+
+\subsection{Ingestion (Logstash)}
+
+\begin{itemize}[nosep]
+  \item Pipeline(s) parsing \textbf{all three} sources into structured events.
+  \item Numeric fields are numbers; \code{@timestamp} is the \emph{log's} time —
+        never the ingestion time.
+  \item At least one \textbf{enrichment} where the domain calls for it (geoip,
+        useragent, computed field, lookup\ldots).
+  \item \textbf{No silent data loss}: malformed lines are counted and land in a
+        dead-letter index; a \code{\_grokparsefailure} tag found in a production
+        index is a defect.
+\end{itemize}
+
+\begin{whybox}[Acceptance]
+For a generator batch of $N$ lines: (docs in business indices) $+$ (docs in
+dead-letter) $= N$. We will check exactly that at the defense.
+\end{whybox}
+
+\subsection{Storage (Elasticsearch)}
+
+\begin{itemize}[nosep]
+  \item \textbf{Explicit mappings} for every business index — dynamic mapping is
+        a defect here.
+  \item Justified types: \code{keyword} vs \code{text}, dates, numerics,
+        \code{ip}/\code{geo\_point} where relevant.
+  \item Sensible index naming (\code{<domain>-<source>-*}), consistent with your
+        Kibana data views.
+\end{itemize}
+
+\begin{whybox}[Acceptance]
+\code{GET <index>/\_mapping} shows intent, not accident. Every dashboard panel
+and every query in your README works \emph{because} of a mapping decision you
+can explain.
+\end{whybox}
+
+\subsection{Exploitation (Kibana)}
+
+\begin{itemize}[nosep]
+  \item One dashboard answering the \textbf{8 business questions} in your kit's
+        README — panel by panel, a non-technical stakeholder can read the
+        answers.
+  \item One \textbf{alert rule} catching your kit's anomaly, action $=$ write to
+        an \code{alerts} index; you must \emph{demonstrate it firing} live.
+  \item Exported as \code{kibana/dashboard.ndjson} (saved objects) so we can
+        import it during grading.
+\end{itemize}
+
+\begin{whybox}[Acceptance]
+Import your \code{.ndjson} on a fresh stack $\to$ every panel renders with data
+$\to$ trigger the anomaly with the generator $\to$ the alert fires.
+\end{whybox}
+
+\subsection{Docs \& ops}
+
+\begin{itemize}[nosep]
+  \item One \code{docker-compose.yml} for the \textbf{whole} stack (Elasticsearch
+        + Kibana + Logstash + anything you add).
+  \item \code{README.md} with: an architecture diagram, how to run (\emph{two
+        commands max}: \code{docker compose up -d} + one seed/generator
+        command), and a \textbf{choices \& trade-offs} section (grok vs dissect,
+        index layout, alert threshold — why).
+  \item A fresh machine with Docker must reproduce everything. ``It worked on my
+        laptop'' is not a deliverable.
+\end{itemize}
+
+\section{Hard rules}
+
+\begin{trapbox}[Non-negotiable]
+\begin{enumerate}[nosep]
+  \item Reproducible: \code{docker compose up -d} + \textbf{one} documented seed
+        command. Nothing manual.
+  \item No silent data loss — every generated line is either indexed or
+        dead-lettered, and you can prove the count.
+  \item Explicit mappings on all business indices.
+  \item The dashboard answers the kit's question list — not a generic ``look,
+        graphs''.
+  \item The alert fires on the kit's anomaly, demonstrated live at the defense.
+\end{enumerate}
+Violating rule 1 caps the project grade at 10/20 — we grade what we can run.
+\end{trapbox}
+
+\section{Timeline}
+
+\begin{center}
+  \begin{tikzpicture}[font=\small]
+    \draw[very thick,elkgray,-{Stealth}] (0,0) -- (14.2,0);
+    \foreach \x in {0.6,4,9.5,13.4}
+      \draw[elkgray,thick] (\x,0.12) -- (\x,-0.12);
+    \node[fill=elkteal!25,rounded corners,align=center,inner sep=2.2mm] at (0.6,1)
+      {\textbf{Kickoff}\\today\\kit assigned};
+    \node[fill=elkyellow!30,rounded corners,align=center,inner sep=2.2mm] at (4,1)
+      {\textbf{4 h in-lab}\\supervised\\pipeline running};
+    \node[fill=codebg,rounded corners,align=center,inner sep=2.2mm] at (9.5,1)
+      {\textbf{$\sim$2 weeks}\\homework\\dashboard, alert, polish};
+    \node[fill=elkpink!25,rounded corners,align=center,inner sep=2.2mm] at (13.4,1)
+      {\textbf{Defense}\\15 min\\per team};
+    \node[align=center,text=elkgray,font=\footnotesize] at (4,-0.65)
+      {goal: end of session $=$\\all 3 sources flowing into ES};
+    \node[align=center,text=elkgray,font=\footnotesize] at (13.4,-0.65)
+      {date: \underline{\hspace{14mm}}};
+  \end{tikzpicture}
+\end{center}
+
+\begin{whybox}[Use the supervised session well]
+Instructors are present for the 4 h session — the \emph{only} time you can ask
+infrastructure questions. Recommended target: leave the room with ingestion
+(Deliverable 3.1) working. Dashboards can be built at home; debugging Docker at
+home is misery.
+\end{whybox}
+
+\section{Grading — /20}
+
+\begin{center}
+  \begin{tabular}{lc}
+    \toprule
+    Criterion & Points \\
+    \midrule
+    Pipeline correctness (acceptance check, no silent data loss) & 6 \\
+    Mappings \& index design & 3 \\
+    Dashboard (answers the questions, design quality) & 5 \\
+    Alerting works, demonstrated & 2 \\
+    Reproducibility + README & 2 \\
+    Defense (understanding, 15 min) & 2 \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+Individual understanding matters: at the defense, \emph{any} team member may be
+asked about \emph{any} part. A pipeline only one person understands is a team
+defect.
+
+\section{The defense — 15 minutes}
+
+\begin{description}[nosep]
+  \item[5 min — demo.] From \code{docker compose up} on \emph{our} machine:
+        generator on, data flows, dashboard live; trigger the anomaly $\to$ the
+        alert fires.
+  \item[5 min — choices.] Architecture walk-through; 2–3 trade-offs you made and
+        why; what broke along the way (we love this part).
+  \item[5 min — Q\&A.] Any member, any part; one ``what if'' question (scale, a
+        new source, a mapping change).
+\end{description}
+
+\begin{trapbox}[Demo insurance]
+Rehearse the demo \textbf{on a machine that is not yours}. Every year a team
+discovers at the defense that a path, a port, or a \code{sincedb} file was
+machine-specific. Be the team that doesn't.
+\end{trapbox}
+
+\section{Submission}
+
+Repository layout (deviations are fine \emph{if} the README explains them):
+
+\begin{lstlisting}[language=bash]
+team-<name>/
+|-- docker-compose.yml        # whole stack
+|-- README.md                 # architecture, run instructions, choices
+|-- logstash/pipeline/*.conf  # ingestion
+|-- elasticsearch/mappings/*.json
+|-- kibana/dashboard.ndjson   # exported saved objects
+`-- scripts/seed.sh           # THE one seed command
+\end{lstlisting}
+
+\begin{deliverbox}[Checklist before you submit]
+\begin{itemize}[nosep]
+  \item[$\square$] \code{docker compose up -d} + \code{scripts/seed.sh} on a
+        fresh machine $\to$ everything works
+  \item[$\square$] acceptance count holds (indexed $+$ dead-letter $=$ generated)
+  \item[$\square$] dashboard \code{.ndjson} imports cleanly and answers the
+        8 questions
+  \item[$\square$] alert demonstrated (screenshot in README + live at defense)
+  \item[$\square$] choices \& trade-offs section written (this is where points
+        hide)
+\end{itemize}
+Deadline: \underline{\hspace{2cm}} — one repository per team, sent to
+\underline{\hspace{3cm}}.
+\end{deliverbox}
+
+\vspace{1em}
+\begin{center}
+  \itshape Three weeks ago, \code{grep} across 20 servers.\\
+  Today: your own pipeline, end to end. Go build it.
+\end{center}
+
+\end{document}

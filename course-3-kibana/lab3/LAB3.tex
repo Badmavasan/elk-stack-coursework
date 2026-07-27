@@ -1,0 +1,163 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{../../common/elkdoc}
+
+\begin{document}
+
+\labheader{Lab 3 — Kibana}{3.5 h · autonomous · graded deliverable}{Session 6}
+
+\section*{Rules of the game}
+\begin{itemize}
+  \item You work \textbf{autonomously}, alone or in pairs. Instructors answer questions
+        about the \emph{missions}, never about the \emph{solutions}.
+  \item Allowed help: \textbf{Course 3 slides} + the \textbf{official Kibana documentation}.
+        Nothing else.
+  \item Some answers are given in brackets for self-checking; items marked \faLock\ are
+        verified at grading time.
+  \item Everything you need was covered in Course 3. If you are stuck, ask yourself:
+        \emph{which slide was this?}
+\end{itemize}
+
+\begin{deliverbox}[Deliverable (graded /20, deadline: \underline{\hspace{2.5cm}})]
+\begin{enumerate}
+  \item \code{dashboard.ndjson} — your dashboard exported \emph{with its dependencies}
+        (data views, saved searches). It must re-import cleanly on a colleague's Kibana.
+  \item \code{answers.md} — Mission 1 answers (each with the query or steps that proved it),
+        your \textbf{two} visualization justifications (Mission 2), and a screenshot proving
+        your alert fired (Mission 3).
+\end{enumerate}
+\end{deliverbox}
+
+\section*{Starter kit \& setup}
+\begin{lstlisting}[language=bash]
+lab3/
+|-- docker-compose.yml      # Elasticsearch + Kibana
+|-- scripts/replay.sh       # loads the ShopFast history
+`-- LAB3.pdf                # this document
+\end{lstlisting}
+\begin{lstlisting}[language=bash]
+docker compose up -d
+./scripts/replay.sh          # ~2 min, prints doc counts per index
+# Kibana: http://localhost:5601
+\end{lstlisting}
+
+Indices you now own: \code{shopfast-web-YYYY.MM.DD} (traffic, geo fields),
+\code{shopfast-app-YYYY.MM.DD} (checkout \& payment services), and
+\code{shopfast-orders}.
+
+\begin{whybox}[Fresh start]
+This dataset replaces your Lab 2 output — everyone starts equal. It is the
+\emph{same} ShopFast, one full week of history, richer volume, geo fields
+already in place.
+\end{whybox}
+
+\section*{The brief (verbatim from the COO)}
+\begin{quote}\itshape
+``Last week we lost money and I found out from angry tweets. Two things, please.
+
+One — tell me \textbf{exactly what happened}: our support saw checkout complaints
+at some point last week, and to this day nobody has given me a straight answer.
+
+Two — I want \textbf{one screen} I can open every morning with my coffee that tells
+me how the shop is doing, without asking an engineer. And if payments break again,
+I want the system to \textbf{notice before the tweets do}.''
+\end{quote}
+
+That is the whole spec. Translating it into data views, KQL, panels and a rule is
+\emph{your} job — that is precisely the skill being graded.
+
+% =====================================================================
+\mission{What happened last week?}{$\sim$60 min}
+
+Investigate in \textbf{Discover} (KQL + field statistics + the histogram). Answer in
+\code{answers.md}, each answer accompanied by the query/steps that proved it:
+
+\begin{enumerate}
+  \item Which \textbf{service} is the root cause? \hfill [self-check: it appears in Course 1's very first story]
+  \item \textbf{When} exactly? Day + start and end time, \textbf{UTC}, $\pm$5 min. \hfill \faLock
+  \item Which \textbf{country} was hit? \hfill \faLock
+  \item The \textbf{exact error message}. \hfill \faLock
+  \item \textbf{How many} checkouts failed with that message during the window? \hfill \faLock
+\end{enumerate}
+
+\begin{trapbox}
+Kibana displays times in \emph{your browser's timezone}. The COO wants \textbf{UTC}.
+Check what Discover is actually showing you before writing down the window.
+\end{trapbox}
+
+% =====================================================================
+\mission{The morning-coffee dashboard}{$\sim$100 min}
+
+Build \textbf{one dashboard} answering the COO's eight questions. Free choice of
+visualization for each — but it must \emph{answer its question in 5 seconds}:
+
+\begin{enumerate}
+  \item How much revenue per day this week?
+  \item Are we serving errors right now, and in which service? (over time)
+  \item What are customers looking at? (top pages/products)
+  \item Where in the world do customers come from? (a \textbf{map})
+  \item Out of started checkouts, how many end in a captured payment? (a proxy metric is fine)
+  \item Is the average basket growing or shrinking? (trend)
+  \item What is the HTTP health of the site? (status breakdown)
+  \item At what hours is the shop busiest?
+\end{enumerate}
+
+\faLock\ In \code{answers.md}: justify your visualization choice for \textbf{two} panels
+of your choosing — audience? type of comparison? why \emph{not} the obvious alternative
+(e.g.\ a pie)?
+
+\begin{whybox}[Design bar]
+A stranger must get the shop's status in 5 seconds: most important number
+\textbf{top-left}; every panel titled with the \emph{question} it answers; add
+\textbf{controls} (country, service) so the COO can filter without typing KQL.
+\end{whybox}
+
+% =====================================================================
+\mission{Notice before the tweets}{$\sim$40 min}
+
+\begin{enumerate}
+  \item Create a rule: \textbf{more than 20 payment errors in 5 minutes}, checked every
+        minute, on the app indices.
+  \item Action: write a document into an \code{alerts} index (index connector) — include
+        at least the time and the count via context variables.
+  \item Prove it fires. Generate a fresh burst of payment errors:
+\begin{lstlisting}[language=bash]
+./scripts/replay.sh --burst    # injects errors in the last 5 minutes
+\end{lstlisting}
+  \item \faLock\ Screenshot for \code{answers.md}: the rule's run history showing it
+        \emph{active}, or the alert document found in Dev Tools. Nice touch: an
+        ``alerts'' panel on the dashboard itself.
+\end{enumerate}
+
+\begin{trapbox}
+``I created the rule'' $\neq$ ``the rule works''. If nothing fires, read the rule's
+execution log: wrong data view? wrong time field? threshold not evaluated yet?
+\end{trapbox}
+
+% =====================================================================
+\mission{Bonus: one-click forensics}{+2 points}
+
+From the ``errors by service'' panel, build a \textbf{drilldown}: clicking a bar/point
+opens \textbf{Discover pre-filtered} on that service (and the dashboard's time range),
+so the on-call engineer lands on the raw events in one click.
+
+Prove it with a screenshot sequence in \code{answers.md}.
+
+\emph{Hint-free zone: the documentation page you want pairs ``dashboard'' with
+``drilldown''.}
+
+% =====================================================================
+\section*{Before you leave — export checklist}
+\begin{enumerate}
+  \item Stack Management $\to$ Saved Objects $\to$ select your \textbf{dashboard}.
+  \item Export \emph{with related objects} — data views and saved searches must travel with it.
+  \item Re-import it yourself (delete, then import) to \emph{prove} the \code{.ndjson}
+        is complete. A dashboard that fails to import scores like a dashboard that
+        does not exist.
+\end{enumerate}
+
+\begin{docbox}[Allowed documentation]
+elastic.co/docs — \emph{Discover}, \emph{KQL}, \emph{Lens}, \emph{Maps},
+\emph{Dashboards}, \emph{Alerting}, \emph{Saved objects}.
+\end{docbox}
+
+\end{document}

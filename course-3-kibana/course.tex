@@ -1,0 +1,455 @@
+\documentclass[10pt,aspectratio=169]{beamer}
+\usepackage{../common/elkcourse}
+\usetikzlibrary{calc}
+
+\title{Course 3 — Kibana \\ From Queries to Answers}
+\subtitle{Data Pipeline: Elasticsearch · Logstash · Kibana}
+\date{Session 5 — 3.5 h}
+\ELKfooter{}
+
+\begin{document}
+
+\maketitle
+
+\begin{frame}{Today, in one slide}
+  \begin{enumerate}
+    \item \textbf{Part A (15 min)} — Why a visualization layer at all?
+    \item \textbf{Part B (45 min)} — Getting data in front of you: data views, Discover, KQL.
+    \item \textbf{Part C (1 h 10)} — Visualizations with Lens (and Maps).
+    \item \textbf{Part D (1 h 05)} — Dashboards, alerting, and operations.
+  \end{enumerate}
+  \begin{whybox}
+    Everything seen today is \textbf{required} for Lab 3 — where the ShopFast COO
+    hands you a business brief, not a tech spec. The last slide is your toolbox.
+  \end{whybox}
+\end{frame}
+
+% =====================================================================
+\section{Part A — Why a visualization layer}
+% =====================================================================
+
+\begin{frame}{Where we are in the pipeline}
+  \begin{center}
+    \begin{tikzpicture}[node distance=6mm and 9mm,
+        comp/.style={draw,rounded corners,minimum height=11mm,minimum width=24mm,align=center,font=\small\bfseries},
+        arr/.style={-{Stealth},very thick,elkgray}]
+      \node[comp,fill=codebg] (src) {Sources\\\tiny Lab 2 generator};
+      \node[comp,fill=elkyellow!30,right=of src] (ls) {Logstash\\\tiny Course 2 \faCheck};
+      \node[comp,fill=elkteal!30,right=of ls] (es) {Elasticsearch\\\tiny Course 1 \faCheck};
+      \node[comp,fill=elkpink!40,right=of es,draw=elkpink,line width=1pt] (kb) {\textbf{Kibana}\\\tiny today};
+      \draw[arr] (src) -- (ls);
+      \draw[arr] (ls) -- (es);
+      \draw[arr] (es) -- (kb);
+    \end{tikzpicture}
+  \end{center}
+  \vfill
+  After Lab 2 you own clean, typed, enriched indices: \code{shopfast-web-*},
+  \code{shopfast-app-*}, \code{shopfast-orders}. \\
+  Today we stop writing \code{curl} and start \emph{seeing}.
+\end{frame}
+
+\begin{frame}{The 2 a.m. question, revisited}
+  Back to the incident of Course 1. Who needs the answer?
+  \begin{itemize}
+    \item \textbf{The on-call engineer} — can write Query DSL. At 2 a.m. Maybe.
+    \item \textbf{The support team} — cannot. Needs to check ``is checkout broken?'' in 5 seconds.
+    \item \textbf{The COO} — cannot, and \emph{should not have to}. Needs revenue, error rate, traffic. Live.
+  \end{itemize}
+  \vfill
+  \begin{whybox}
+    A dashboard is a set of \textbf{pre-asked questions with always-fresh answers}.
+    The skill of Course 3 is turning 15 curl commands into one screen
+    that \emph{anyone} in the company can read — and an alert so nobody has to stare at it.
+  \end{whybox}
+\end{frame}
+
+\begin{frame}{What Kibana is (and is not)}
+  \begin{itemize}
+    \item A web UI on top of Elasticsearch: exploration, charts, dashboards, maps, alerting, and the Dev Tools you have used since Course 1.
+    \item \textbf{Kibana stores no data of yours.} Every chart, every table = an Elasticsearch query executed live.
+    \item Its own objects (dashboards, data views, rules\ldots) are ``saved objects'' kept in a small internal index — exportable as \code{.ndjson} (we'll use that to hand in labs).
+  \end{itemize}
+  \begin{trapbox}
+    If a panel is empty, the problem is almost never ``Kibana'': it is your
+    \textbf{query}, your \textbf{time range}, or your \textbf{mapping}. Debug in that order.
+  \end{trapbox}
+\end{frame}
+
+% =====================================================================
+\section{Part B — Getting data in front of you}
+% =====================================================================
+
+\begin{frame}{Data views: telling Kibana what to look at}
+  A \textbf{data view} = an index pattern + a time field. It is the entry ticket
+  for Discover, Lens, Maps and alerting.
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=2.5mm and 6mm,
+        idx/.style={draw,fill=codebg,rounded corners,inner sep=1.6mm},
+        dv/.style={draw=elkteal,line width=1pt,fill=elkteal!15,rounded corners,inner sep=2mm,font=\scriptsize\bfseries},
+        arr/.style={-{Stealth},elkgray}]
+      \node[idx] (w1) {shopfast-web-2026.07.20};
+      \node[idx,right=of w1] (w2) {shopfast-web-2026.07.21};
+      \node[idx,right=of w2] (w3) {\ldots};
+      \node[idx,right=of w3] (w4) {shopfast-web-2026.07.26};
+      \node[dv,above=7mm of w3.north west] (dv) {data view: \code{shopfast-web-*} · time field: \code{@timestamp}};
+      \draw[arr] (dv) -- (w1.north); \draw[arr] (dv) -- (w2.north);
+      \draw[arr] (dv) -- (w3.north); \draw[arr] (dv) -- (w4.north);
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item The wildcard spans \textbf{today's and every future} daily index — create once, works forever.
+    \item The time field powers the time picker and every time chart (Course 2's \code{date} filter pays off here).
+    \item One per family (web / app / orders) — plus \code{shopfast-*} when you want everything.
+  \end{itemize}
+  \begin{demobox}
+    Stack Management $\to$ Data Views $\to$ Create. The detected field types come straight from your Lab 2 \textbf{mappings}.
+  \end{demobox}
+\end{frame}
+
+\begin{frame}{Discover: the anatomy}
+  \begin{center}
+    \resizebox{!}{5.4cm}{%
+    \begin{tikzpicture}[font=\tiny, every node/.style={inner sep=1.2mm},
+        zone/.style={draw,rounded corners,fill=codebg},
+        lab/.style={font=\tiny\bfseries\color{elkpink}}]
+      % outer frame
+      \draw[rounded corners,thick] (0,0) rectangle (13.2,6.0);
+      % top bar
+      \node[zone,minimum width=76mm,minimum height=6mm,anchor=north west] (search) at (0.2,5.8) {\code{status >= 500 and path : "/checkout"}};
+      \node[zone,minimum width=28mm,minimum height=6mm,anchor=north west,fill=elkteal!15] (time) at (8.2,5.8) {Last 7 days $\blacktriangledown$};
+      \node[zone,minimum width=14mm,minimum height=6mm,anchor=north west,fill=elkteal!30] (refresh) at (11.3,5.8) {Update};
+      % field list
+      \node[zone,minimum width=26mm,minimum height=42mm,anchor=north west,align=left,font=\tiny\ttfamily] (fields) at (0.2,4.9)
+        {@timestamp\\ status\\ path\\ geo.country\_iso\_code\\ service\\ message\\[1mm] \textrm{\emph{(click = stats,}}\\ \textrm{\emph{+ = add column)}}};
+      % histogram
+      \node[zone,minimum width=95mm,minimum height=13mm,anchor=north west] (histo) at (3.2,4.9) {};
+      \foreach \x/\h in {0.3/0.25,0.9/0.32,1.5/0.28,2.1/0.35,2.7/0.30,3.3/0.95,3.9/1.05,4.5/0.85,5.1/0.30,5.7/0.26,6.3/0.31,6.9/0.28,7.5/0.33,8.1/0.27,8.7/0.29}
+        \fill[elkteal] ($(histo.south west)+(\x,0.08)$) rectangle ($(histo.south west)+(\x+0.4,0.08+\h)$);
+      % doc table
+      \node[zone,minimum width=95mm,minimum height=25mm,anchor=north west,align=left] (docs) at (3.2,3.3)
+        {\code{14:12:07  502  /checkout  DE  payment ...}\\
+         \code{14:12:05  502  /checkout  DE  payment ...}\\
+         \code{14:11:58  200  /product/1042  US  ...}\\
+         \code{...}};
+      % labels
+      \node[lab,anchor=west] at (0.2,6.25) {KQL search bar};
+      \node[lab,anchor=west] at (8.2,6.25) {time picker};
+      \node[lab,anchor=north] at (1.5,0.35) {field list};
+      \node[lab,anchor=north] at (8.0,0.35) {document table};
+      \node[lab,anchor=west] at (10.9,4.6) {histogram};
+    \end{tikzpicture}}
+  \end{center}
+  \small Four reflexes: set the \textbf{time range} first · type \textbf{KQL} · click a field for
+  \textbf{quick stats} · add \textbf{columns} instead of reading raw JSON.
+\end{frame}
+
+\begin{frame}{Discover: working a dataset}
+  \begin{itemize}
+    \item \textbf{Time picker} — absolute ranges for incident forensics, relative (``last 15 min'') for live watching. All charts obey it.
+    \item \textbf{Columns} — promote \code{status}, \code{path}, \code{service} \ldots\ from the JSON into a readable table.
+    \item \textbf{Field statistics} — click any field in the left list: top values \& their percentages. The fastest ``group by'' you'll ever do — zero syntax.
+    \item \textbf{Filters} — click a value $\to$ pin it as a filter chip (\code{+}/\code{-}). Chips combine with the KQL bar.
+    \item \textbf{Saved searches} — name a (query + columns + filters) combo; reusable inside dashboards.
+  \end{itemize}
+  \begin{demobox}[Demo thread — the 2 a.m. incident, no curl this time]
+    On the Lab 2 data: last 7 days $\to$ spike visible in the histogram $\to$ zoom
+    by dragging $\to$ KQL \code{status >= 500} $\to$ field stats on
+    \code{geo.country\_iso\_code} $\to$ one country dominates $\to$ filter on it
+    $\to$ columns \code{path}, \code{status} $\to$ story told in 3 minutes.
+  \end{demobox}
+\end{frame}
+
+\begin{frame}[fragile]{KQL: the query language of the search bar}
+\begin{lstlisting}
+service : "payment"                      # exact value (keyword field)
+status >= 500                            # ranges: >, >=, <, <=
+message : "gateway timeout"              # match on a text field
+path : /product*                         # wildcard
+status >= 500 and not path : "/healthz"  # and / or / not, parentheses ok
+geo.country_iso_code : (DE or FR or IT)  # one field, several values
+\end{lstlisting}
+  \begin{itemize}
+    \item Case-insensitive keywords \code{and}/\code{or}/\code{not}; quotes make phrases; spaces around \code{:} optional.
+    \item KQL \textbf{filters} documents — it does not rank them. No \code{\_score} here.
+    \item On \code{text} fields KQL behaves like \code{match}; on \code{keyword} fields like \code{term}. Course 1 rules still apply underneath!
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Three query languages — don't mix them up}
+  \begin{center}
+    \footnotesize
+    \begin{tabular}{llll}
+      \toprule
+      & Where & For & Looks like \\
+      \midrule
+      \textbf{KQL} & search bars & filtering interactively & \code{status >= 500} \\
+      \textbf{Query DSL} & Dev Tools, API & full power, scripts, aggs & \code{\{"bool": ...\}} \\
+      \textbf{Lucene} & legacy toggle & old habits & \code{status:[500 TO *]} \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \vfill
+  \begin{trapbox}
+    A Query DSL snippet pasted into the KQL bar fails (and vice versa).
+    In Lab 3, when a search ``doesn't work'', check \emph{which language} the
+    input expects before blaming the data.
+  \end{trapbox}
+\end{frame}
+
+% =====================================================================
+\section{Part C — Visualizations with Lens}
+% =====================================================================
+
+\begin{frame}[fragile]{Lens: every chart is an aggregation}
+  Drag a field onto the canvas $\to$ Lens proposes a chart. Underneath, it is
+  \emph{exactly} the aggregations of Course 1:
+  \begin{columns}[T]
+    \column{0.42\textwidth}
+      \begin{center}
+      \resizebox{!}{2.3cm}{%
+      \begin{tikzpicture}[font=\tiny]
+        \draw[->,elkgray] (0,0) -- (0,2.6) node[above,font=\tiny]{errors};
+        \draw[->,elkgray] (0,0) -- (3.6,0);
+        \fill[elkteal] (0.3,0) rectangle (0.9,2.2) node[above,black] {};
+        \fill[elkteal] (1.1,0) rectangle (1.7,0.9);
+        \fill[elkteal] (1.9,0) rectangle (2.5,0.5);
+        \fill[elkteal] (2.7,0) rectangle (3.3,0.3);
+        \node[below] at (0.6,0) {payment};
+        \node[below] at (1.4,0) {web};
+        \node[below] at (2.2,0) {checkout};
+        \node[below] at (3.0,0) {stock};
+      \end{tikzpicture}}
+      \end{center}
+      \centering \scriptsize vertical bar · ``Errors by service''
+    \column{0.55\textwidth}
+\begin{lstlisting}[language=json]
+{ "size": 0,
+  "aggs": { "by_service": {
+      "terms": { "field": "service" } } } }
+\end{lstlisting}
+  \end{columns}
+  \vfill
+  \begin{whybox}
+    Lens = a point-and-click \textbf{aggregation builder}. When a chart behaves
+    oddly, reason about the agg underneath (\emph{``terms on a text field\ldots\ ah.''}).
+  \end{whybox}
+\end{frame}
+
+\begin{frame}{Choosing the right chart}
+  \begin{center}
+    \small
+    \begin{tabular}{lll}
+      \toprule
+      You want to show\ldots & Chart & Underlying agg \\
+      \midrule
+      one number that matters now & \textbf{Metric} & metric agg (sum, avg, count) \\
+      evolution over time & \textbf{Line / Area} & \code{date\_histogram} + metric \\
+      comparison between categories & \textbf{Vertical bar} & \code{terms} + metric \\
+      ranking, long labels & \textbf{Horizontal bar} & \code{terms} + metric \\
+      distribution of a number & \textbf{Histogram} & \code{histogram} \\
+      detail you must read exactly & \textbf{Table} & any \\
+      intensity across two dimensions & \textbf{Heatmap} & two buckets + metric \\
+      part-of-whole, $\leq$ 4 slices & Pie / Donut (rarely) & \code{terms} \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \begin{trapbox}[Why pie is usually wrong]
+    Humans compare \emph{lengths} well and \emph{angles} poorly. A 12-slice pie
+    of paths is unreadable; a horizontal bar answers in one glance. In Lab 3 you must
+    \textbf{justify} two of your chart choices — ``it looked nice'' will not do.
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}{Lens power moves}
+  \begin{itemize}
+    \item \textbf{Breakdown} — split a metric by a field: one line \emph{per service},
+          one bar segment \emph{per status class}. (= nested aggregation, Course 1.)
+    \item \textbf{Multiple layers} — overlay a line (avg response bytes) on bars
+          (request count); or add a \textbf{reference line} (SLO threshold at 1\%).
+    \item \textbf{Formula} — computed metrics, e.g.\ error rate:
+          \code{count(kql='status >= 500') / count()}.
+    \item \textbf{Filters per layer} — a panel can embed its own KQL, independent of the dashboard.
+    \item Change the chart type at any moment — the agg config survives.
+  \end{itemize}
+  \begin{demobox}[Demo thread — 4 ShopFast panels, built live]
+    1. Metric: revenue today (\code{sum(amount)} on orders). \quad
+    2. Line: requests over time, breakdown by \code{service}. \quad
+    3. Horizontal bar: top 10 \code{path} by requests. \quad
+    4. Line + formula: error rate \%, reference line at 1\%.
+  \end{demobox}
+\end{frame}
+
+\begin{frame}{Maps: your GeoIP fields pay off}
+  \begin{itemize}
+    \item Lab 2's \code{geoip} filter produced \code{geo.location} (\code{geo\_point}) and \code{geo.country\_iso\_code} (\code{keyword}). Maps consumes them directly.
+    \item Layer types you'll actually use:
+      \begin{itemize}
+        \item \textbf{Documents} — one point per event (capped; good for small sets).
+        \item \textbf{Clusters / grid} — aggregated density, scales to millions.
+        \item \textbf{Choropleth} — color countries by a metric (requests, error rate) — joins your \code{country\_iso\_code} terms agg onto country shapes.
+      \end{itemize}
+    \item A map is a panel like any other: it obeys the dashboard time range and filters.
+  \end{itemize}
+  \begin{trapbox}
+    No \code{geo\_point} in the mapping $\to$ no map. If Maps refuses your field,
+    the bug was committed in \textbf{Lab 2}, not here. (\code{\_reindex} is your friend.)
+  \end{trapbox}
+\end{frame}
+
+% =====================================================================
+\section{Part D — Dashboards \& operations}
+% =====================================================================
+
+\begin{frame}{Composing a dashboard}
+  \begin{center}
+    \resizebox{!}{4.9cm}{%
+    \begin{tikzpicture}[font=\tiny,
+        kpi/.style={draw,rounded corners,fill=elkteal!20,minimum width=20mm,minimum height=9mm,align=center},
+        chart/.style={draw,rounded corners,fill=codebg,minimum height=16mm,align=center},
+        lab/.style={font=\tiny\bfseries\color{elkpink}}]
+      \node[kpi] (k1) at (1.2,4.7) {\textbf{Revenue}\\ \$128k};
+      \node[kpi,right=2mm of k1] (k2) {\textbf{Orders}\\ 2 431};
+      \node[kpi,right=2mm of k2] (k3) {\textbf{Error rate}\\ 0.4\,\%};
+      \node[kpi,right=2mm of k3] (k4) {\textbf{Visitors}\\ 18 902};
+      \node[chart,minimum width=64mm] (c1) at (3.4,3.0) {revenue \& traffic over time};
+      \node[chart,minimum width=42mm,right=2mm of c1] (c2) {errors by service};
+      \node[chart,minimum width=52mm] (c3) at (2.8,1.1) {top paths};
+      \node[chart,minimum width=54mm,right=2mm of c3] (c4) {traffic by country (map)};
+      \node[lab] at (10.6,5.1) {$\leftarrow$ KPI row: 5-second read};
+      \node[lab] at (11.4,3.0) {$\leftarrow$ trends \& breakdowns};
+      \node[lab] at (11.6,1.1) {$\leftarrow$ detail \& drill-in};
+      \draw[-{Stealth},elkpink,thick,dashed] (0.4,5.2) .. controls (4,5.4) and (8,4.6) .. (10.0,0.6);
+      \node[lab,anchor=west] at (0.2,5.6) {reading order: top-left first};
+    \end{tikzpicture}}
+  \end{center}
+  \small \textbf{Design rules:} know your \emph{audience}; most important number
+  \textbf{top-left}; a stranger gets the status in \textbf{5 seconds}; every panel
+  answers a \emph{named question} — can't state the question? delete the panel.
+\end{frame}
+
+\begin{frame}{Filters: global, panel, and controls}
+  \begin{itemize}
+    \item \textbf{Global}: the dashboard's time picker, KQL bar and filter chips apply to \emph{every} panel. One drag on any time chart zooms them all.
+    \item \textbf{Per panel}: a panel can carry its own hidden filter (e.g.\ the ``payment errors'' panel embeds \code{service : "payment"}). Use for specialization, document it in the panel title.
+    \item \textbf{Controls}: dropdowns pinned at the top (``country'', ``service'') so non-technical users filter without typing KQL. This is what makes the COO autonomous.
+    \item \textbf{Drilldowns}: click a bar $\to$ jump to Discover pre-filtered, or to another dashboard, carrying the clicked value. From ``there is a problem'' to ``here are the raw events'' in one click. \emph{(Lab 3 bonus.)}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Alerting: nobody watches dashboards at 2 a.m.}
+  \begin{center}
+    \begin{tikzpicture}[font=\scriptsize, node distance=4mm and 8mm,
+        box/.style={draw,rounded corners,fill=codebg,align=center,inner sep=2mm},
+        arr/.style={-{Stealth},thick,elkgray}]
+      \node[box,fill=elkteal!15] (rule) {\textbf{Rule}\\ query: \code{service:"payment" and level:"ERROR"}\\ condition: count $>$ 20 in 5 min\\ schedule: every 1 min};
+      \node[box,fill=elkyellow!25,right=of rule] (conn) {\textbf{Connector}\\ where to act\\ \tiny (email, Slack, webhook,\\ \tiny \textbf{index} — our choice)};
+      \node[box,fill=elkpink!15,right=of conn] (act) {\textbf{Action}\\ document written\\ to \code{alerts} index\\ \tiny with context variables};
+      \draw[arr] (rule) -- node[above,font=\tiny]{breached} (conn);
+      \draw[arr] (conn) -- (act);
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}
+    \item Rule type for us: \textbf{Elasticsearch query} — a KQL query + threshold + time window, evaluated on a schedule.
+    \item Connectors reach the outside world. Without a mail server, the \textbf{index connector} is perfect for class: the alert becomes\ldots\ a document you can query and put on a dashboard.
+    \item Action payload uses \emph{context variables} (\code{\{\{context.hits\}\}}, dates, count) — you decide what the alert document contains.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Alerting in practice — and how to trust it}
+  Recipe (Stack Management $\to$ Rules):
+  \begin{enumerate}
+    \item Create connector ``\code{lab-alerts}'', type \emph{Index}, target index \code{alerts}.
+    \item Create rule, type \emph{Elasticsearch query}: data view \code{shopfast-app-*},
+          KQL \code{service : "payment" and level : "ERROR"}, threshold ``more than 20 matches
+          in the last 5 minutes'', check every 1 minute.
+    \item Attach the connector; write the action document (JSON with context variables).
+  \end{enumerate}
+  \vfill
+  Verifying it works — three places to look:
+  \begin{itemize}
+    \item The rule's page: last runs, active/recovered status.
+    \item \code{GET alerts/\_search} in Dev Tools — did the document land?
+    \item No trigger? Force the condition: \emph{generate errors} (Lab 3 gives you a
+          \code{--burst} flag for exactly this) and watch the next evaluation.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Saved objects: exporting your work}
+  Dashboards, data views, saved searches, rules\ldots\ are \textbf{saved objects}.
+  \begin{itemize}
+    \item Stack Management $\to$ Saved Objects $\to$ select $\to$ \textbf{Export} $\to$ one \code{.ndjson} file (dependencies included automatically).
+    \item \textbf{Import} on any other Kibana: your dashboard travels. This is how teams ship dashboards to production — and how you hand in Lab 3 and the final project.
+  \end{itemize}
+\begin{lstlisting}[language=json]
+{"attributes":{"title":"ShopFast COO"},"type":"dashboard","id":"..."}
+{"attributes":{"title":"shopfast-web-*"},"type":"index-pattern", ...}
+\end{lstlisting}
+  \begin{trapbox}
+    Export the \textbf{dashboard}, not only the visualizations: dependencies
+    (data views, searches) come along only if the parent object is selected.
+    An import that fails on ``missing references'' means you exported too little.
+  \end{trapbox}
+\end{frame}
+
+\begin{frame}{One slide of operations: index lifecycle}
+  Daily indices (\code{shopfast-web-2026.07.26}, \ldots) grow forever. Nobody
+  queries 3-year-old nginx logs at full speed — but everyone pays for the disk.
+  \begin{itemize}
+    \item \textbf{ILM} (Index Lifecycle Management) automates the aging:
+          \emph{hot} (fast disk, being written) $\to$ \emph{warm/cold} (cheaper) $\to$ \emph{delete} after N days.
+    \item Policies attach to index templates — the daily pattern from Course 2 is what makes this possible: you age out \emph{whole indices}, not documents.
+    \item Awareness level only — not in the lab, but expected vocabulary in the project defense.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Recap: the mental model}
+  \begin{enumerate}
+    \item Kibana stores nothing: every panel is a live Elasticsearch query — Course 1 reasoning applies everywhere.
+    \item A data view (pattern + time field) is the entry ticket; wildcards absorb daily indices.
+    \item Discover + KQL is your interactive grep — with field stats as instant group-by.
+    \item Lens is an aggregation builder; pick the chart from the question, not from aesthetics.
+    \item A dashboard is a list of named questions; design for the audience, top-left first.
+    \item Alerts = query + threshold + schedule $\to$ connector; prove they fire, don't assume.
+    \item Everything exports as saved objects \code{.ndjson}.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Your toolbox for Lab 3}
+  \footnotesize
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+      \textbf{Explore}
+      \begin{itemize}
+        \item Data views (wildcard, time field)
+        \item Discover: time picker, columns, field stats, filter chips, saved searches
+        \item KQL: \code{:}, ranges, \code{and/or/not}, wildcards, phrases
+      \end{itemize}
+      \textbf{Visualize}
+      \begin{itemize}
+        \item Lens: metric, line/area, bars, table, heatmap
+        \item Breakdown, layers, reference line, formula
+        \item Maps: clusters, choropleth on \code{geo.*}
+      \end{itemize}
+    \column{0.48\textwidth}
+      \textbf{Operate}
+      \begin{itemize}
+        \item Dashboard: panels, global vs panel filters, controls
+        \item Drilldowns (bonus)
+        \item Rule \emph{Elasticsearch query} + \emph{index} connector; run history
+        \item Saved objects export/import (\code{.ndjson})
+      \end{itemize}
+  \end{columns}
+  \vfill
+  \begin{docbox}
+    Allowed help: these slides + official Kibana documentation (\emph{elastic.co/docs}:
+    Discover, KQL, Lens, Maps, Dashboards, Alerting, Saved objects).
+  \end{docbox}
+\end{frame}
+
+\begin{frame}[standout]
+  Lab 3: 3.5 h, autonomous. \\
+  The COO is waiting for their dashboard. \\
+  Starter kit in \code{lab3/} — graded deliverable.
+\end{frame}
+
+\end{document}
